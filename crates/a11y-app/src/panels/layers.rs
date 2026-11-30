@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::theme;
 use crate::widgets::{self, field};
-use a11y_doc::{Document, NodeId, NodeKind};
+use a11y_doc::{Document, LayoutDirection, NodeId, NodeKind};
 use egui::{Align2, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use std::collections::HashSet;
 
@@ -140,7 +140,11 @@ pub fn resolve_drop(doc: &Document, rows: &[Row], drop: Drop, dragged: &[NodeId]
 pub(crate) fn kind_icon(k: &NodeKind) -> Icon {
     match k {
         NodeKind::Page { .. } => Icon::Page,
-        NodeKind::Frame(_) => Icon::Frame,
+        NodeKind::Frame(frame) => match frame.auto_layout.map(|layout| layout.direction) {
+            Some(LayoutDirection::Horizontal) => Icon::DirHorizontal,
+            Some(LayoutDirection::Vertical) => Icon::DirVertical,
+            None => Icon::Frame,
+        },
         NodeKind::Group => Icon::Group,
         NodeKind::Section => Icon::Section,
         NodeKind::Rectangle => Icon::Rectangle,
@@ -151,7 +155,8 @@ pub(crate) fn kind_icon(k: &NodeKind) -> Icon {
         NodeKind::Vector { .. } => Icon::Vector,
         NodeKind::Text(_) => Icon::Text,
         NodeKind::BooleanOp(_) => Icon::Boolean,
-        NodeKind::Component(_) | NodeKind::ComponentSet(_) => Icon::Component,
+        NodeKind::Component(_) => Icon::Component,
+        NodeKind::ComponentSet(_) => Icon::GridView,
         NodeKind::Instance { .. } => Icon::Instance,
         NodeKind::Sticky(_) => Icon::Sticky,
         NodeKind::Connector(_) => Icon::Connector,
@@ -275,7 +280,8 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                 p.rect_filled(row_fill, 0.0, theme::BG_HOVER);
             }
 
-            let indent = row.depth as f32 * theme::LAYER_INDENT;
+            // Compress deep nesting to keep the type icon and layer name available.
+            let indent = row.depth.min(4) as f32 * theme::LAYER_INDENT + row.depth.saturating_sub(4).min(8) as f32 * 4.0;
             let chev = Rect::from_min_size(Pos2::new(rr.left() + theme::LAYER_CHEVRON_PAD + indent, rr.top() + 4.0), Vec2::splat(theme::LAYER_CHEVRON_BOX));
             if row.has_children {
                 let open = app.layers.expanded.contains(&row.id);
@@ -304,9 +310,39 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                 kind => kind_icon(kind),
             };
             paint_layer_icon(&p, icon, icon_c, icon_col);
+            if resp.hovered() {
+                let kind = match icon {
+                    Icon::DirHorizontal => "Horizontal auto layout",
+                    Icon::DirVertical => "Vertical auto layout",
+                    Icon::Frame => "Frame",
+                    Icon::Group => "Group",
+                    Icon::Section => "Section",
+                    Icon::Component => "Component",
+                    Icon::GridView => "Component set",
+                    Icon::Instance => "Component instance",
+                    _ => node.kind.default_name(),
+                };
+                let mut label = format!("{} · {}", node.name, crate::i18n::tr(kind));
+                if matches!(icon, Icon::Component | Icon::GridView | Icon::Instance) {
+                    if let Some(layout) = node.kind.frame_props().and_then(|frame| frame.auto_layout) {
+                        let direction = match layout.direction {
+                            LayoutDirection::Horizontal => "Horizontal auto layout",
+                            LayoutDirection::Vertical => "Vertical auto layout",
+                        };
+                        label.push_str(&format!(" · {}", crate::i18n::tr(direction)));
+                    }
+                }
+                resp.clone().on_hover_text(label);
+            }
 
             let text_left = icon_c.x + theme::LAYER_ICON_SIZE / 2.0 + 6.0;
-            let toggles_w = theme::LAYER_TOGGLE_SIZE * 2.0 + 8.0;
+            let toggles_w = if row_hot || node.locked {
+                theme::LAYER_TOGGLE_SIZE * 2.0 + 8.0
+            } else if !node.visible {
+                theme::LAYER_TOGGLE_SIZE + 8.0
+            } else {
+                8.0
+            };
             let text_right = rr.right() - toggles_w;
             let tcol = if !node.visible {
                 theme::TEXT_TERTIARY
