@@ -125,6 +125,7 @@ pub fn figma_like_schema() -> Schema {
     let img = b.define("Image", DefKind::Message);
     b.field(img, "hash", nat(Byte), true, 1);
     b.field(img, "name", nat(String), false, 2);
+    b.field(img, "dataBlob", nat(Uint), false, 3);
     let num = b.define("Number", DefKind::Struct);
     b.field(num, "value", nat(Float), false, 1);
     let nu = def(&b, "NumberUnits");
@@ -635,6 +636,10 @@ pub const IMAGE_HASH: [u8; 4] = [0xde, 0xad, 0xbe, 0xef];
 /// A small but representative document. Siblings are deliberately listed out
 /// of z-order to exercise fractional-index sorting.
 pub fn sample_message() -> V {
+    sample_message_with_image(None)
+}
+
+fn sample_message_with_image(image_bytes: Option<&[u8]>) -> V {
     let doc = node((0, 0), (0, 0), "!", "DOCUMENT", "Document", vec![]);
     let page = node((0, 1), (0, 0), "a", "CANVAS", "Page 1", vec![("backgroundColor", color(0.9, 0.9, 0.9, 1.0))]);
     let internal = node((0, 2), (0, 0), "b", "CANVAS", "Internal Only Canvas", vec![("internalOnly", V::Bool(true))]);
@@ -668,6 +673,12 @@ pub fn sample_message() -> V {
             ("stackCounterAlignItems", en("CENTER")),
         ],
     );
+    let mut image_fields = vec![("hash", V::Bytes(IMAGE_HASH.to_vec()))];
+    let mut blobs = vec![msg(vec![("bytes", V::Bytes(triangle_blob()))])];
+    if let Some(bytes) = image_bytes {
+        image_fields.push(("dataBlob", V::Uint(blobs.len() as u32)));
+        blobs.push(msg(vec![("bytes", V::Bytes(bytes.to_vec()))]));
+    }
     let rect = node(
         (1, 2),
         (1, 1),
@@ -677,10 +688,7 @@ pub fn sample_message() -> V {
         vec![
             ("size", vec2(100.0, 40.0)),
             ("transform", matrix(16.0, 12.0)),
-            (
-                "fillPaints",
-                V::Array(vec![msg(vec![("type", en("IMAGE")), ("image", msg(vec![("hash", V::Bytes(IMAGE_HASH.to_vec()))])), ("imageScaleMode", en("FILL"))])]),
-            ),
+            ("fillPaints", V::Array(vec![msg(vec![("type", en("IMAGE")), ("image", msg(image_fields)), ("imageScaleMode", en("FILL"))])])),
             ("strokePaints", V::Array(vec![solid(1.0, 0.0, 0.0)])),
             ("strokeWeight", fl(2.0)),
             ("strokeAlign", en("OUTSIDE")),
@@ -785,7 +793,7 @@ pub fn sample_message() -> V {
     msg(vec![
         // Child before parent and shuffled positions on purpose.
         ("nodeChanges", V::Array(vec![inst, rect, text, vector, comp_child, comp, frame, ell, removed, star, sticky, internal, page, doc])),
-        ("blobs", V::Array(vec![msg(vec![("bytes", V::Bytes(triangle_blob()))])])),
+        ("blobs", V::Array(blobs)),
     ])
 }
 
@@ -803,11 +811,17 @@ pub fn sample_fig(how: Compression, zipped: bool) -> Vec<u8> {
     container::write_zip(&canvas, &images, Some(&serde_json::json!({"file_name": "Sample file"})))
 }
 
+// A 1×1 red pixel. The clipboard fixture keeps the image in its blob table.
+const CLIPBOARD_IMAGE: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120,
+    156, 99, 248, 207, 192, 240, 31, 0, 5, 0, 1, 255, 137, 153, 61, 29, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
 /// A clipboard message selecting the Card frame from the sample file.
 pub fn clipboard_fig() -> Vec<u8> {
     let schema = figma_like_schema();
     let root = schema.find("Message").unwrap();
-    let V::Message(mut message) = sample_message() else { unreachable!() };
+    let V::Message(mut message) = sample_message_with_image(Some(CLIPBOARD_IMAGE)) else { unreachable!() };
     let region = msg(vec![("nodes", V::Array(vec![guid(1, 1)]))]);
     message.push(("clipboardSelectionRegions".into(), V::Array(vec![region])));
     let body = schema.encode_message(root, &V::Message(message)).unwrap();

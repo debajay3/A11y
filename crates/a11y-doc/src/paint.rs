@@ -1,4 +1,4 @@
-use crate::Vec2;
+use crate::{Affine, Vec2};
 use serde::{Deserialize, Serialize};
 
 /// Straight (non-premultiplied) sRGB color, components 0..=1.
@@ -74,13 +74,33 @@ pub struct GradientStop {
     pub color: Color,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum ImageScaleMode {
     #[default]
     Fill,
     Fit,
     Crop,
     Tile,
+    /// Maps normalized node coordinates to normalized image coordinates.
+    TransformedCrop(Affine),
+}
+
+impl ImageScaleMode {
+    /// Maps source pixels to node-local pixels for both canvas backends and SVG.
+    pub fn image_to_local(self, size: Vec2, image: Vec2) -> Option<Affine> {
+        if size.x <= 0.0 || size.y <= 0.0 || image.x <= 0.0 || image.y <= 0.0 {
+            return None;
+        }
+        let sx = size.x / image.x;
+        let sy = size.y / image.y;
+        let scale = match self {
+            Self::TransformedCrop(uv) => return Some(Affine::scale(size.x, size.y) * uv.invert()? * Affine::scale(1.0 / image.x, 1.0 / image.y)),
+            Self::Tile => return Some(Affine::IDENTITY),
+            Self::Fit => sx.min(sy),
+            Self::Fill | Self::Crop => sx.max(sy),
+        };
+        Some(Affine::translate((size.x - image.x * scale) / 2.0, (size.y - image.y * scale) / 2.0) * Affine::scale(scale, scale))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

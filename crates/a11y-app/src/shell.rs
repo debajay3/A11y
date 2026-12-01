@@ -869,6 +869,7 @@ impl Shell {
             crate::updater::ui::show(&mut self.app, &ctx);
             return;
         }
+        crate::clipboard::figma_images::poll(&mut self.app, &ctx);
         self.app.autosave_tick(&ctx);
         self.app.history_tick();
         self.app.dev_tick(&ctx);

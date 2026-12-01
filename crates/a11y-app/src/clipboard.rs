@@ -3,6 +3,7 @@
 
 pub(crate) mod external;
 mod figma;
+pub(crate) mod figma_images;
 #[cfg(target_os = "macos")]
 mod macos;
 

@@ -162,29 +162,17 @@ impl PaintCache {
             PaintKind::Image { image_ref, scale_mode } => {
                 let img = self.image(doc, image_ref)?;
                 let (iw, ih) = (img.w as f32, img.h as f32);
-                let (s, tx, ty) = match scale_mode {
-                    d::ImageScaleMode::Fill | d::ImageScaleMode::Crop => {
-                        let s = (size.x / iw).max(size.y / ih);
-                        (s, (size.x - iw * s) / 2.0, (size.y - ih * s) / 2.0)
-                    }
-                    d::ImageScaleMode::Fit => {
-                        let s = (size.x / iw).min(size.y / ih);
-                        (s, (size.x - iw * s) / 2.0, (size.y - ih * s) / 2.0)
-                    }
-                    d::ImageScaleMode::Tile => (1.0, 0.0, 0.0),
-                };
-                if !s.is_finite() || s <= 0.0 {
-                    return None;
-                }
+                let local = scale_mode.image_to_local(size, d::Vec2::new(iw, ih))?;
+                let uv = d::Affine::scale(1.0 / iw, 1.0 / ih) * local.invert()?;
                 inst.q[0] = KIND_IMAGE;
                 inst.q[2] = match scale_mode {
-                    d::ImageScaleMode::Fit => IMG_FIT,
+                    d::ImageScaleMode::Fit | d::ImageScaleMode::TransformedCrop(_) => IMG_FIT,
                     d::ImageScaleMode::Tile => IMG_TILE,
                     _ => IMG_PAD,
                 };
                 // local -> uv (0..1 over the image)
-                inst.c1 = [1.0 / (s * iw), 0.0, 0.0, 1.0 / (s * ih)];
-                inst.c2 = [-tx / (s * iw), -ty / (s * ih), 0.0, 0.0];
+                inst.c1 = [uv.a, uv.b, uv.c, uv.d];
+                inst.c2 = [uv.tx, uv.ty, 0.0, 0.0];
                 Some(PaintInst { inst, ramp: None, image: Some(img) })
             }
         }

@@ -86,7 +86,16 @@ fn paste_figma(app: &mut App, html: &str, at: Vec2) -> bool {
         let (payload, _) = payload.split_once("(/figma)-->").ok_or_else(|| "incomplete data".to_owned())?;
         let bytes = STANDARD.decode(payload.trim()).map_err(|error| error.to_string())?;
         let (doc, roots) = a11y_fig::import_fig_selection(&bytes).map_err(|error| error.to_string())?;
-        super::figma::paste(app, doc, &roots, at)
+        let source_refs = a11y_fig::image_refs(&doc);
+        super::figma::paste(app, doc, &roots, at)?;
+        if !source_refs.is_empty() {
+            let missing = a11y_fig::image_refs(&app.doc)
+                .into_iter()
+                .filter(|hash| source_refs.binary_search(hash).is_ok() && !app.doc.images.contains_key(hash))
+                .collect();
+            super::figma_images::start(app, html, missing);
+        }
+        Ok::<(), String>(())
     })();
     if let Err(error) = result {
         app.show_toast(format!("Cannot paste Figma layers: {error}. Try Copy as SVG."), true);
@@ -184,8 +193,18 @@ mod tests {
         assert_eq!(text.content, "Hi \u{1F600}!");
         assert_eq!(text.style.font_weight, 500);
         assert_eq!(app.doc.get(page).unwrap().children, app.selection);
+        let image = card.children.iter().filter_map(|id| app.doc.get(*id)).find(|node| node.name == "Image rect").unwrap();
+        let a11y_doc::PaintKind::Image { image_ref, .. } = &image.fills[0].kind else { panic!("expected an editable image fill") };
+        let image_ref = image_ref.clone();
+        let bytes = &app.doc.images[&image_ref];
+        let pixels = image::load_from_memory(bytes).unwrap().to_rgba8();
+        assert_eq!(pixels.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        let card_id = card.id;
         app.undo();
         assert!(app.doc.get(page).unwrap().children.is_empty());
+        app.redo();
+        assert_eq!(app.doc.get(page).unwrap().children, vec![card_id]);
+        assert!(app.doc.images.contains_key(&image_ref));
     }
 
     #[test]

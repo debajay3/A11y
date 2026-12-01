@@ -109,6 +109,7 @@ impl App {
         use std::mem::swap;
         swap(&mut self.collab, &mut editor.collab);
         swap(&mut self.document_session, &mut editor.document_session);
+        swap(&mut self.figma_image_downloads, &mut editor.figma_image_downloads);
         swap(&mut self.file_hash, &mut editor.file_hash);
         swap(&mut self.hist, &mut editor.hist);
         swap(&mut self.page, &mut editor.page);

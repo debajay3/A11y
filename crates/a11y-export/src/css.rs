@@ -249,8 +249,17 @@ pub fn paint_css(p: &Paint, size: Vec2) -> String {
             )
         }
         PaintKind::Image { image_ref, scale_mode } => {
+            if let ImageScaleMode::TransformedCrop(t) = scale_mode {
+                if t.b == 0.0 && t.c == 0.0 && t.a > 0.0 && t.d > 0.0 {
+                    let x = num2(-size.x * t.tx / t.a);
+                    let y = num2(-size.y * t.ty / t.d);
+                    let w = num2(100.0 / t.a);
+                    let h = num2(100.0 / t.d);
+                    return format!("url(<{image_ref}>) {x}px {y}px / {w}% {h}% no-repeat");
+                }
+            }
             let fit = match scale_mode {
-                ImageScaleMode::Fill | ImageScaleMode::Crop => "50% / cover no-repeat",
+                ImageScaleMode::Fill | ImageScaleMode::Crop | ImageScaleMode::TransformedCrop(_) => "50% / cover no-repeat",
                 ImageScaleMode::Fit => "50% / contain no-repeat",
                 ImageScaleMode::Tile => "0 0 / auto repeat",
             };

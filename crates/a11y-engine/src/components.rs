@@ -1,5 +1,5 @@
 use a11y_doc::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 fn is_noop(c: &Command) -> bool {
     matches!(c, Command::Batch(v) if v.is_empty())
 }
@@ -116,6 +116,10 @@ pub fn prepare(doc: &mut Document, cmd: Command) -> Command {
 /// Wraps `cmd` so that editing a main component also re-syncs its instances in
 /// the same undo step. Cascades through components nested in other components.
 pub fn with_sync(doc: &mut Document, cmd: Command) -> Command {
+    with_sync_except(doc, cmd, &BTreeSet::new())
+}
+
+pub(crate) fn with_sync_except(doc: &mut Document, cmd: Command, imported_definitions: &BTreeSet<NodeId>) -> Command {
     let mut ids = Vec::new();
     ids_of(doc, &cmd, &mut ids);
     let mut queue: Vec<NodeId> = ids.iter().filter_map(|i| owner_of(doc, *i)).collect();
@@ -127,6 +131,9 @@ pub fn with_sync(doc: &mut Document, cmd: Command) -> Command {
     let mut invs = Vec::new();
     let mut rounds = 0;
     while let Some(o) = queue.pop() {
+        if imported_definitions.contains(&o) {
+            continue;
+        }
         rounds += 1;
         if rounds > 16 {
             break;
