@@ -525,6 +525,9 @@ fn editing_a_selection_color_replaces_it_everywhere() {
     let before = crate::styles::selection_colors(&s.app().doc, &[welcome]);
     assert!(before.len() >= 3);
     s.scroll_inspector_down();
+    let show = s.rect_of("show-selection-colors");
+    s.click(show.center());
+    s.scroll_inspector_down();
     let r = s.rect_of("selhex:0");
     s.click(r.center());
     s.type_text("123456");

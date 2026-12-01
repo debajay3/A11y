@@ -491,6 +491,7 @@ fn selection_colors_section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[
                 section_sep(ui, pane, false);
                 title(ui, pane, "Selection colors", None, false);
                 let row = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W, theme::FIELD_HEIGHT);
+                widgets::record(ui, "show-selection-colors", row);
                 if ui.put(row, egui::Button::new(crate::i18n::tr("Show colors"))).clicked() {
                     ui.data_mut(|data| data.insert_temp(state, true));
                 }
