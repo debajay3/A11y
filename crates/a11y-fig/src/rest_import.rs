@@ -85,7 +85,12 @@ pub(crate) fn parse_paint(v: &Value) -> Option<Paint> {
             scale_mode: match fstr(v, "scaleMode") {
                 Some("FIT") => ImageScaleMode::Fit,
                 Some("TILE") => ImageScaleMode::Tile,
-                Some("STRETCH") => ImageScaleMode::Crop,
+                Some("STRETCH" | "CROP") => v
+                    .get("imageTransform")
+                    .and_then(parse_transform)
+                    .filter(|t| t.invert().is_some())
+                    .map(ImageScaleMode::TransformedCrop)
+                    .unwrap_or(ImageScaleMode::Crop),
                 _ => ImageScaleMode::Fill,
             },
         },
@@ -340,6 +345,9 @@ struct Ctx {
     /// Instance-swap property values naming a component by REST id:
     /// (node, property name, REST component id, is a definition default).
     pending_swaps: Vec<(NodeId, String, String, bool)>,
+    slot_contents: BTreeSet<NodeId>,
+    slot_bindings: BTreeMap<NodeId, String>,
+    slot_values: BTreeMap<NodeId, BTreeMap<String, String>>,
     /// REST `overrides` entries: (instance, node id inside it, field names).
     rest_overrides: Vec<(NodeId, String, Vec<String>)>,
     /// Prototype data to resolve once every node id is known.
@@ -445,6 +453,9 @@ pub(crate) fn import_rest_value(v: &Value, expand_instances: bool) -> Result<Doc
         scales: BTreeMap::new(),
         library_keys: BTreeMap::new(),
         pending_swaps: Vec::new(),
+        slot_contents: BTreeSet::new(),
+        slot_bindings: BTreeMap::new(),
+        slot_values: BTreeMap::new(),
         rest_overrides: Vec::new(),
         proto: Vec::new(),
         overlay_props: BTreeMap::new(),
@@ -612,7 +623,8 @@ impl Ctx {
         let fill_geo = (ty != "TEXT").then(|| parse_geometry(farr(v, "fillGeometry"))).filter(|g| !g.is_empty());
         let stroke_geo = (ty != "TEXT").then(|| parse_geometry(farr(v, "strokeGeometry"))).filter(|g| !g.is_empty());
         let kind = match ty {
-            "FRAME" => NodeKind::Frame(frame()),
+            // Keep materialized slot content editable and preserve its layout.
+            "FRAME" | "SLOT" => NodeKind::Frame(frame()),
             "GROUP" => NodeKind::Group,
             "SECTION" if !self.figjam => NodeKind::Section,
             "SECTION" | "STICKY" | "SHAPE_WITH_TEXT" | "STAMP" | "CONNECTOR" | "TABLE" | "TABLE_CELL" => {
@@ -799,6 +811,9 @@ impl Ctx {
                 }
             }
         }
+        if fbool(v, "_slotContent") == Some(true) {
+            self.slot_contents.insert(id);
+        }
         self.parse_component_props(&mut n, v);
         crate::board::finish_node(&mut n);
         (n, my_layout)
@@ -835,6 +850,12 @@ impl Ctx {
                 let val = d.get("value");
                 let text = || val.and_then(Value::as_str).unwrap_or("").to_string();
                 let pv = match fstr(d, "type") {
+                    Some("SLOT") => {
+                        if let Some(source) = val.and_then(Value::as_str) {
+                            self.slot_values.entry(id).or_default().insert(key.clone(), source.to_owned());
+                        }
+                        continue;
+                    }
                     Some("BOOLEAN") => PropValue::Bool(val.and_then(Value::as_bool).unwrap_or(true)),
                     Some("TEXT") => PropValue::Text(text()),
                     Some("VARIANT") => PropValue::Variant(text()),
@@ -851,6 +872,12 @@ impl Ctx {
             for (k, p) in refs {
                 let field = match k.as_str() {
                     "visible" => OverrideField::Visible,
+                    "slotContent" => {
+                        if let Some(property) = p.as_str() {
+                            self.slot_bindings.insert(id, property.to_owned());
+                        }
+                        continue;
+                    }
                     "characters" => OverrideField::Characters,
                     "mainComponent" => OverrideField::MainComponent,
                     _ => continue,
@@ -1028,6 +1055,7 @@ impl Ctx {
         if let Some(s) = self.scales.get(&inst).copied() {
             self.scale_contents(inst, s);
         }
+        self.apply_slots(inst, targets, done);
         // Property values first: an instance swap changes which nodes the overrides address.
         self.apply_props(inst, targets, done);
         self.apply_overrides(inst, targets, done);
@@ -1111,6 +1139,42 @@ impl Ctx {
         }
     }
 
+    /// Figma stores the assigned children in a detached frame. Its geometry
+    /// already includes the instance scale, so install it after scaling defaults.
+    fn apply_slots(&mut self, inst: NodeId, targets: &BTreeMap<NodeId, NodeId>, done: &mut BTreeSet<NodeId>) {
+        let Some(values) = self.slot_values.get(&inst).cloned() else { return };
+        let mut stack = self.doc.get(inst).map(|n| n.children.clone()).unwrap_or_default();
+        while let Some(slot) = stack.pop() {
+            let Some(n) = self.doc.get(slot) else { continue };
+            let source = self.slot_bindings.get(&slot).and_then(|key| values.get(key)).and_then(|id| self.ids.get(id)).copied();
+            let Some(source) = source.filter(|id| self.slot_contents.contains(id)) else {
+                if !matches!(n.kind, NodeKind::Instance { .. }) {
+                    stack.extend(n.children.iter().copied());
+                }
+                continue;
+            };
+            if source == slot || self.doc.is_ancestor(source, slot) || self.doc.is_ancestor(slot, source) {
+                continue;
+            }
+            self.expand_nested(source, targets, done);
+            let Some(content) = self.doc.get(source).cloned() else { continue };
+            let Some(frame) = content.kind.frame_props().cloned() else { continue };
+            let Some(slot_node) = self.doc.get_mut(slot) else { continue };
+            slot_node.kind = NodeKind::Frame(frame);
+            slot_node.size = content.size;
+            slot_node.transform = content.transform;
+            slot_node.layout_child = content.layout_child;
+            for child in slot_node.children.clone() {
+                let _ = self.doc.remove(child);
+            }
+            let prefix = self.rest_key(slot).unwrap_or_default();
+            let mut budget = 50_000;
+            for child in content.children {
+                self.clone_subtree(child, slot, &prefix, &mut budget, 0);
+            }
+        }
+    }
+
     /// Applies the instance's component property values to the nodes of its
     /// copy that are bound to them: visibility, text, and instance swaps.
     fn apply_props(&mut self, inst: NodeId, targets: &BTreeMap<NodeId, NodeId>, done: &mut BTreeSet<NodeId>) {
@@ -1121,7 +1185,11 @@ impl Ctx {
         let mut stack: Vec<NodeId> = self.doc.get(inst).map(|n| n.children.clone()).unwrap_or_default();
         while let Some(d) = stack.pop() {
             let Some(n) = self.doc.get(d) else { continue };
-            stack.extend(n.children.iter().copied());
+            // A nested instance can itself be bound to an outer property, but
+            // bindings on its children belong to its own component.
+            if !matches!(n.kind, NodeKind::Instance { .. }) {
+                stack.extend(n.children.iter().copied());
+            }
             let bindings: Vec<(OverrideField, String)> = n.component.bindings.iter().map(|(f, p)| (*f, p.clone())).collect();
             for (field, prop) in bindings {
                 match (field, values.get(&prop)) {
@@ -1274,6 +1342,9 @@ impl Ctx {
         if let Some(k) = self.override_keys.get(&src).cloned() {
             self.override_keys.insert(id, k);
         }
+        if let Some(key) = self.slot_bindings.get(&src).cloned() {
+            self.slot_bindings.insert(id, key);
+        }
         if self.doc.insert(parent, n).is_err() {
             return;
         }
@@ -1288,12 +1359,34 @@ impl Ctx {
     /// instance's copied subtree.
     fn apply_overrides(&mut self, inst: NodeId, targets: &BTreeMap<NodeId, NodeId>, done: &mut BTreeSet<NodeId>) {
         let Some(ov) = self.overrides.remove(&inst) else { return };
-        // Nested instance swaps (`overriddenSymbolID`) first: they change which
-        // nodes the deeper overrides address.
-        for e in &ov.set {
-            let Some(cid) = e.set.get("componentId").and_then(Value::as_str) else { continue };
-            let (Some(t), Some(&target)) = (self.resolve_path(inst, &e.path), self.ids.get(cid)) else { continue };
-            self.swap_nested(t, target, targets, done);
+        // Outer swaps can replace the nodes addressed by deeper assignments.
+        let mut structural: Vec<_> = ov.set.iter().filter(|e| e.set.get("componentId").is_some() || e.set.get("componentProperties").is_some()).collect();
+        structural.sort_by_key(|e| e.path.len());
+        for e in structural {
+            let Some(t) = self.resolve_path(inst, &e.path) else { continue };
+            if let Some(&target) = fstr(&e.set, "componentId").and_then(|cid| self.ids.get(cid)) {
+                self.swap_nested(t, target, targets, done);
+            }
+            if let Some(props) = e.set.get("componentProperties").and_then(Value::as_object) {
+                let Some(node) = self.doc.get_mut(t) else { continue };
+                if !matches!(node.kind, NodeKind::Instance { .. }) {
+                    continue;
+                }
+                for (key, prop) in props {
+                    let Some(v) = prop.get("value") else { continue };
+                    let value = match fstr(prop, "type") {
+                        Some("BOOLEAN") => v.as_bool().map(PropValue::Bool),
+                        Some("TEXT") => v.as_str().map(|s| PropValue::Text(s.into())),
+                        Some("VARIANT") => v.as_str().map(|s| PropValue::Variant(s.into())),
+                        Some("INSTANCE_SWAP") => v.as_str().and_then(|id| self.ids.get(id)).copied().map(PropValue::Instance),
+                        _ => None,
+                    };
+                    if let Some(value) = value {
+                        node.component.values.insert(prop_name(key), value);
+                    }
+                }
+                self.apply_props(t, targets, done);
+            }
         }
         for e in &ov.set {
             if let Some(t) = self.resolve_path(inst, &e.path) {

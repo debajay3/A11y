@@ -1,15 +1,17 @@
 //! Transfers Figma clipboard layers and the definitions they refer to.
 
 use crate::{app::App, edit::Tx, layout};
-use a11y_doc::{Action, Color, Command, DocError, Document, Expression, Node, NodeId, NodeKind, PropKind, PropValue, VariableValue, Vec2};
+use a11y_doc::{Action, Affine, Color, Command, DocError, Document, Expression, Node, NodeId, NodeKind, PropKind, PropValue, VariableValue, Vec2};
 use std::collections::BTreeMap;
 
 type NodeMap = BTreeMap<NodeId, NodeId>;
 
 pub(super) fn paste(app: &mut App, source: Document, roots: &[NodeId], at: Vec2) -> Result<(), String> {
+    if app.read_only() {
+        return Err("This document is read-only".into());
+    }
     let parent = app.container_for_insert();
     let inverse = app.doc.world_transform(parent).invert().ok_or("Cannot place into a collapsed layer")?;
-    let at = inverse.apply(at);
     let origin = roots.iter().map(|id| source.world_transform(*id).translation()).reduce(|a, b| Vec2::new(a.x.min(b.x), a.y.min(b.y)));
     let Some(origin) = origin else { return Err("No selected layers".into()) };
     let prefix = format!("figma-paste:{}/", uuid::Uuid::new_v4());
@@ -27,6 +29,11 @@ pub(super) fn paste(app: &mut App, source: Document, roots: &[NodeId], at: Vec2)
     refs.extend(assets.iter().map(|(&from, &to)| (from, to)));
 
     let mut tx = Tx::new();
+    for (&original, &copied) in &refs {
+        if is_component(&source.nodes[&original]) {
+            tx.register_imported_definition(copied);
+        }
+    }
     let selected: Vec<_> = roots.iter().map(|id| visible[id]).collect();
     let result = (|| {
         transfer_definitions(&mut tx, &mut app.doc, &source, &prefix)?;
@@ -45,10 +52,8 @@ pub(super) fn paste(app: &mut App, source: Document, roots: &[NodeId], at: Vec2)
         }
         for &root in roots {
             let mut nodes = copy_nodes(&source, root, &visible, &refs, &prefix);
-            let transform = &mut nodes[0].transform;
-            *transform = source.world_transform(root);
-            transform.tx += at.x - origin.x;
-            transform.ty += at.y - origin.y;
+            let offset = Affine::translate(at.x - origin.x, at.y - origin.y);
+            nodes[0].transform = inverse * offset * source.world_transform(root);
             let index = app.doc.nodes[&parent].children.len();
             tx.cmd(&mut app.doc, Command::Insert { parent, index, nodes })?;
         }
@@ -60,6 +65,10 @@ pub(super) fn paste(app: &mut App, source: Document, roots: &[NodeId], at: Vec2)
     }
     layout::relayout_around_preserving(&mut app.doc, &mut tx.ed, parent, &selected);
     if app.run_tx(tx) {
+        // Match native image insertion: keep the bytes available for redo.
+        for (hash, bytes) in source.images {
+            app.doc.images.entry(hash).or_insert(bytes);
+        }
         app.selection = selected;
         app.fonts.load_for(&app.doc);
     }
@@ -252,6 +261,98 @@ fn remap_action(action: &mut Action, source: &Document, refs: &NodeMap, prefix: 
 mod tests {
     use super::*;
     use a11y_doc::{create_instance, FrameProps, Paint, Rect, Style, StyleMeta, VariableKind, VariableStore};
+
+    /// Replay the captured “File name (editable)” card, without using the OS clipboard or fetching assets.
+    #[test]
+    #[ignore = "requires the original Figma card clipboard capture"]
+    fn figma_card_capture_keeps_the_visible_note() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+
+        let path = std::env::var("A11Y_FIGMA_CARD").expect("set A11Y_FIGMA_CARD to the saved card HTML");
+        let html = std::fs::read_to_string(path).unwrap();
+        let (_, data) = html.split_once("<!--(figma)").unwrap();
+        let (data, _) = data.split_once("(/figma)-->").unwrap();
+        let (source, roots) = a11y_fig::import_fig_selection(&STANDARD.decode(data.trim()).unwrap()).unwrap();
+        let mut target = Document::new("Target");
+        target.add_page("Canvas");
+        let mut app = App::new(target);
+        paste(&mut app, source, &roots, Vec2::new(0.0, 0.0)).unwrap();
+        let mut visible_text = String::new();
+        for &root in &app.selection {
+            app.doc.walk(root, |node, _| {
+                let Some(text) = node.kind.any_text() else { return };
+                let mut ancestor = Some(node);
+                while let Some(current) = ancestor {
+                    if !current.visible {
+                        return;
+                    }
+                    ancestor = current.parent.and_then(|id| app.doc.get(id));
+                }
+                visible_text.push_str(&text.content);
+                visible_text.push('\n');
+            });
+        }
+        assert_eq!(visible_text.matches("Search Project Tabs").count(), 1, "expected one customized title");
+        assert_eq!(visible_text.matches("File name editing works").count(), 1, "expected one customized description");
+        assert!(!visible_text.contains("Describe the problem you marked"), "default template text is visible");
+    }
+
+    #[test]
+    fn figma_paste_preserves_spacing_and_orientation_inside_a_transformed_frame() {
+        let mut source = Document::new("Source");
+        let page = source.add_page("Source page");
+        let first = source.alloc_id();
+        let second = source.alloc_id();
+        source.insert(page, Node::rectangle(first, Rect::new(4.0, 8.0, 10.0, 10.0))).unwrap();
+        source.insert(page, Node::rectangle(second, Rect::new(24.0, 40.0, 10.0, 10.0))).unwrap();
+        let mut target = Document::new("Target");
+        let page = target.add_page("Canvas");
+        let frame = target.alloc_id();
+        let mut parent = Node::new(frame, NodeKind::Frame(FrameProps::default()));
+        parent.transform = Affine { a: 0.0, b: 2.0, c: -4.0, d: 0.0, tx: 80.0, ty: 32.0 };
+        target.insert(page, parent).unwrap();
+        let mut app = App::new(target);
+        app.select_only(frame);
+        paste(&mut app, source, &[first, second], Vec2::new(100.0, 200.0)).unwrap();
+        assert_eq!(app.doc.world_transform(app.selection[0]), Affine::translate(100.0, 200.0));
+        assert_eq!(app.doc.world_transform(app.selection[1]), Affine::translate(120.0, 232.0));
+    }
+
+    #[test]
+    fn figma_paste_keeps_custom_children_when_inserting_their_main_component() {
+        let mut source = Document::new("Source");
+        let page = source.add_page("Source page");
+        let main = source.alloc_id();
+        source.insert(page, Node::new(main, NodeKind::Component(FrameProps::default()))).unwrap();
+        let template = source.alloc_id();
+        source.insert(main, Node::rectangle(template, Rect::new(0.0, 0.0, 200.0, 70.0))).unwrap();
+        create_instance(&mut source, main, page, Vec2::new(10.0, 20.0)).apply(&mut source).unwrap();
+        let instance = source.nodes[&page].children[1];
+        let default_child = source.nodes[&instance].children[0];
+        source.remove(default_child).unwrap();
+        let note = source.alloc_id();
+        let mut custom = Node::rectangle(note, Rect::new(15.0, 8.0, 130.0, 24.0));
+        custom.name = "Assigned note".into();
+        source.insert(instance, custom).unwrap();
+
+        let mut target = Document::new("Target");
+        target.add_page("Canvas");
+        let mut app = App::new(target);
+        paste(&mut app, source, &[instance], Vec2::new(50.0, 60.0)).unwrap();
+        let pasted = app.selection[0];
+        let check = |doc: &Document| {
+            let node = &doc.nodes[&pasted];
+            assert_eq!(node.children.len(), 1);
+            let note = &doc.nodes[&node.children[0]];
+            assert_eq!(note.name, "Assigned note");
+            assert_eq!(note.size, Vec2::new(130.0, 24.0));
+        };
+        check(&app.doc);
+        app.undo();
+        assert!(app.doc.get(pasted).is_none());
+        app.redo();
+        check(&app.doc);
+    }
 
     #[test]
     fn figma_paste_preserves_components_and_style_and_variable_links() {

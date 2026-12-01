@@ -460,18 +460,9 @@ impl Svg<'_> {
                     self.def(&format!("<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" width=\"{}\" height=\"{}\">", num(iw), num(ih)));
                     self.def(&format!("  <use xlink:href=\"#{img}\"/>"));
                 } else {
-                    let (s, tx, ty) = match scale_mode {
-                        ImageScaleMode::Fit => {
-                            let s = (size.x / iw).min(size.y / ih);
-                            (s, (size.x - iw * s) / 2.0, (size.y - ih * s) / 2.0)
-                        }
-                        _ => {
-                            let s = (size.x / iw).max(size.y / ih);
-                            (s, (size.x - iw * s) / 2.0, (size.y - ih * s) / 2.0)
-                        }
-                    };
+                    let transform = matrix_attr(&scale_mode.image_to_local(size, Vec2::new(iw, ih))?);
                     self.def(&format!("<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" width=\"{}\" height=\"{}\">", num(size.x), num(size.y)));
-                    self.def(&format!("  <use xlink:href=\"#{img}\" transform=\"matrix({} 0 0 {} {} {})\"/>", num(s), num(s), num(tx), num(ty)));
+                    self.def(&format!("  <use xlink:href=\"#{img}\" transform=\"{transform}\"/>"));
                 }
                 self.def("</pattern>");
                 Some((format!("url(#{id})"), p.opacity))

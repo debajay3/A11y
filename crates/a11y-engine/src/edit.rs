@@ -3,7 +3,7 @@
 //! turn the net change into one undoable `Command::Batch`.
 
 use a11y_doc::{Command, DocError, Document, History, Node, NodeId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub struct Edit {
@@ -72,11 +72,17 @@ pub struct Tx {
     pub ed: Edit,
     cmds: Vec<Command>,
     inverses: Vec<Command>,
+    imported_definitions: BTreeSet<NodeId>,
 }
 
 impl Tx {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Imported definitions already have resolved instance trees in this transaction.
+    pub fn register_imported_definition(&mut self, id: NodeId) {
+        self.imported_definitions.insert(id);
     }
 
     /// Applies a structural command now and remembers it for the commit.
@@ -115,7 +121,7 @@ impl Tx {
         let cmd = if all.len() == 1 { all.pop().unwrap() } else { Command::Batch(all) };
         // Edits to a main component also update its instances, in the same undo step.
         let mut trial = doc.clone();
-        let cmd = crate::components::with_sync(&mut trial, cmd);
+        let cmd = crate::components::with_sync_except(&mut trial, cmd, &self.imported_definitions);
         hist.exec(&mut trial, cmd)?;
         *doc = trial;
         Ok(true)

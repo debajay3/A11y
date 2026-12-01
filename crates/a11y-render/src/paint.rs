@@ -315,37 +315,24 @@ pub fn with_paint<R>(
             // first decode at full size to learn dimensions
             let full = load_image(env.doc, image_ref, None)?;
             let (iw, ih) = (full.width() as f32, full.height() as f32);
-            let (s, tx, ty) = match scale_mode {
-                d::ImageScaleMode::Fill | d::ImageScaleMode::Crop => {
-                    let s = (size.x / iw).max(size.y / ih);
-                    (s, (size.x - iw * s) / 2.0, (size.y - ih * s) / 2.0)
-                }
-                d::ImageScaleMode::Fit => {
-                    let s = (size.x / iw).min(size.y / ih);
-                    (s, (size.x - iw * s) / 2.0, (size.y - ih * s) / 2.0)
-                }
-                d::ImageScaleMode::Tile => (1.0, 0.0, 0.0),
-            };
-            if !s.is_finite() || s <= 0.0 {
-                return None;
-            }
+            let local = scale_mode.image_to_local(size, d::Vec2::new(iw, ih))?;
+            let s = local.a.hypot(local.b).max(local.c.hypot(local.d));
             let dev_scale = (ts.sx * ts.sy - ts.kx * ts.ky).abs().sqrt().max(1e-6);
             let eff = s * dev_scale;
-            let (img, mult) = if eff < 0.6 {
+            let img = if eff < 0.6 {
                 let w = (iw * eff).ceil().max(1.0) as u32;
                 let h = (ih * eff).ceil().max(1.0) as u32;
-                let im = load_image(env.doc, image_ref, Some((w, h)))?;
-                let m = iw / im.width() as f32;
-                (im, m)
+                load_image(env.doc, image_ref, Some((w, h)))?
             } else {
-                (full, 1.0)
+                full
             };
             let (spread, quality) = match scale_mode {
                 d::ImageScaleMode::Tile => (sk::SpreadMode::Repeat, sk::FilterQuality::Bilinear),
                 _ => (sk::SpreadMode::Pad, if eff > 1.0 { sk::FilterQuality::Bicubic } else { sk::FilterQuality::Bilinear }),
             };
-            let shader_ts = sk::Transform::from_scale(s * mult, s * mult).post_translate(tx, ty);
-            if matches!(scale_mode, d::ImageScaleMode::Fit) {
+            let transform = local * d::Affine::scale(iw / img.width() as f32, ih / img.height() as f32);
+            let shader_ts = sk::Transform::from_row(transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty);
+            if matches!(scale_mode, d::ImageScaleMode::Fit | d::ImageScaleMode::TransformedCrop(_)) {
                 // 1px transparent border so Pad leaves the letterbox transparent
                 let (w, h) = (img.width(), img.height());
                 let mut padded = sk::Pixmap::new(w + 2, h + 2)?;

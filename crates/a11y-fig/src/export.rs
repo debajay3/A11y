@@ -65,12 +65,15 @@ fn paint(p: &Paint) -> Value {
         PaintKind::Image { image_ref, scale_mode } => {
             m.insert("type".into(), "IMAGE".into());
             m.insert("imageRef".into(), image_ref.clone().into());
+            if let ImageScaleMode::TransformedCrop(t) = scale_mode {
+                m.insert("imageTransform".into(), json!([[t.a, t.c, t.tx], [t.b, t.d, t.ty]]));
+            }
             m.insert(
                 "scaleMode".into(),
                 match scale_mode {
                     ImageScaleMode::Fill => "FILL",
                     ImageScaleMode::Fit => "FIT",
-                    ImageScaleMode::Crop => "STRETCH",
+                    ImageScaleMode::Crop | ImageScaleMode::TransformedCrop(_) => "STRETCH",
                     ImageScaleMode::Tile => "TILE",
                 }
                 .into(),

@@ -889,6 +889,7 @@ impl App {
         self.page = doc.pages[0];
         self.doc = doc;
         self.document_session = uuid::Uuid::new_v4().to_string();
+        self.figma_image_downloads = None;
         self.pasted_components.clear();
         self.decks = Default::default();
         self.hist = History::default();

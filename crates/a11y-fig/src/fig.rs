@@ -12,7 +12,7 @@ use crate::svgpath::write_path;
 use crate::FigError;
 use a11y_doc::{Affine, Document, FillRule, NodeId, Path, PathCmd, Vec2};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 struct Decoded {
     archive: Archive,
@@ -67,7 +67,11 @@ pub fn import_fig_selection(bytes: &[u8]) -> Result<(Document, Vec<NodeId>), Fig
         .collect();
     let source_page = decoded.message.get("pastePageId").and_then(|page| guid_str(&kiwi::to_json(page)));
     let rest = decoded_to_rest(&decoded.message, "Figma clipboard", true);
-    let doc = rest_import::import_rest_value(&rest, true)?;
+    let mut doc = rest_import::import_rest_value(&rest, true)?;
+    if let Some(changes) = decoded.message.get("nodeChanges") {
+        let blobs = decoded.message.get("blobs").and_then(KiwiValue::as_array).unwrap_or_default();
+        collect_embedded_images(changes, blobs, &mut doc.images);
+    }
     let mut roots = Vec::new();
     for &page in &doc.pages {
         let Some(node) = doc.get(page) else { continue };
@@ -99,6 +103,32 @@ pub fn import_fig_selection(bytes: &[u8]) -> Result<(Document, Vec<NodeId>), Fig
         return Err(FigError::Format("no selected layers found in the clipboard data".into()));
     }
     Ok((doc, roots))
+}
+
+fn collect_embedded_images(value: &KiwiValue, blobs: &[KiwiValue], images: &mut BTreeMap<String, Vec<u8>>) {
+    match value {
+        KiwiValue::Struct(fields) | KiwiValue::Message(fields) => {
+            // Image records point to their bytes by index in the message's blob table.
+            if let (Some(hash), Some(KiwiValue::Uint(index))) = (value.get("hash").and_then(KiwiValue::as_bytes), value.get("dataBlob")) {
+                if let Some(bytes) =
+                    blobs.get(*index as usize).and_then(|blob| blob.get("bytes")).and_then(KiwiValue::as_bytes).filter(|bytes| !bytes.is_empty())
+                {
+                    if !hash.is_empty() {
+                        images.entry(kiwi::hex(hash)).or_insert_with(|| bytes.to_vec());
+                    }
+                }
+            }
+            for (_, child) in fields {
+                collect_embedded_images(child, blobs, images);
+            }
+        }
+        KiwiValue::Array(values) => {
+            for child in values {
+                collect_embedded_images(child, blobs, images);
+            }
+        }
+        _ => {}
+    }
 }
 
 // ------------------------------------------------------------------ tree
@@ -179,6 +209,7 @@ impl<'a> Lk<'a> {
                 match fstr(d, "name") {
                     Some(name) => {
                         let ty = match fstr(d, "type") {
+                            Some("SLOT") => "SLOT",
                             Some("BOOL") => "BOOLEAN",
                             Some("TEXT") => "TEXT",
                             Some("INSTANCE_SWAP") => "INSTANCE_SWAP",
@@ -443,6 +474,8 @@ fn convert_node(nc: &Value, id: &str, lk: &Lk) -> Option<Map<String, Value>> {
         _ if crate::motion::is_motion_node(nc) => return None,
         "SYMBOL" => "COMPONENT",
         "ROUNDED_RECTANGLE" => "RECTANGLE",
+        // Slot layers keep frame geometry and layout, even when marked resize-to-fit.
+        "FRAME" if nc.get("isSlot").and_then(Value::as_bool) == Some(true) => "SLOT",
         "FRAME" if nc.get("isStateGroup").and_then(Value::as_bool) == Some(true) => "COMPONENT_SET",
         // Groups are stored as frames that resize to fit their children
         // (and, unlike hugging auto-layout frames, have no stack mode).
@@ -550,7 +583,7 @@ fn convert_node(nc: &Value, id: &str, lk: &Lk) -> Option<Map<String, Value>> {
     m.insert("constraints".into(), json!({"horizontal": h, "vertical": v}));
 
     // Frames / auto layout.
-    if matches!(ty, "FRAME" | "COMPONENT" | "COMPONENT_SET" | "INSTANCE") {
+    if matches!(ty, "FRAME" | "SLOT" | "COMPONENT" | "COMPONENT_SET" | "INSTANCE") {
         let masked = nc.get("frameMaskDisabled").and_then(Value::as_bool) != Some(true);
         m.insert("clipsContent".into(), masked.into());
         convert_stack(&mut m, nc);
@@ -598,6 +631,7 @@ fn convert_node(nc: &Value, id: &str, lk: &Lk) -> Option<Map<String, Value>> {
     if let Some(modes) = explicit_modes(nc, lk) {
         m.insert("explicitVariableModes".into(), modes);
     }
+    copy(&mut m, nc, "isSlotContent", "_slotContent");
     component_props(&mut m, nc, lk);
 
     // Type-specific.
@@ -735,6 +769,7 @@ fn component_props(m: &mut Map<String, Value>, nc: &Value, lk: &Lk) {
             .or_else(|| text_of(v, "textValue"))
             .or_else(|| text_of(v, "textDataValue"))
             .or_else(|| v.get("guidValue").and_then(guid_str).map(Value::String))
+            .or_else(|| v.get("slotContentIdValue").and_then(|s| s.get("guid")).and_then(guid_str).map(Value::String))
             .or_else(|| v.get("symbolIdValue").and_then(|s| s.get("guid")).and_then(guid_str).map(Value::String))
     };
     let prop_value = |p: &Value, plain: &str| -> Option<Value> {
@@ -772,6 +807,7 @@ fn component_props(m: &mut Map<String, Value>, nc: &Value, lk: &Lk) {
         m.insert("componentProperties".into(), Value::Object(vals));
     }
     let ref_field = |f: Option<&str>| match f {
+        Some("SLOT_CONTENT_ID") => Some("slotContent"),
         Some("VISIBLE") => Some("visible"),
         Some("TEXT_DATA") => Some("characters"),
         Some("OVERRIDDEN_SYMBOL_ID") => Some("mainComponent"),
@@ -882,6 +918,9 @@ fn convert_override(o: &Value, lk: &Lk) -> Map<String, Value> {
     // Instance swap of a nested instance: the override names the new SYMBOL.
     if let Some(g) = o.get("overriddenSymbolID").and_then(guid_str) {
         m.insert("componentId".into(), g.into());
+    }
+    if o.get("componentPropAssignments").is_some() {
+        component_props(&mut m, o, lk);
     }
     // Variable bindings of the overridden paints (`colorVar`): the literal
     // `color` next to an alias can be stale, the variable's value is the truth.
@@ -1024,6 +1063,9 @@ fn convert_paint(p: &Value) -> Option<Value> {
             let hash = p.get("image").and_then(|i| fstr(i, "hash")).or_else(|| fstr(p, "imageHash"))?;
             m.insert("imageRef".into(), hash.into());
             enum_map(&mut m, p, "imageScaleMode", "scaleMode", &[]);
+            if let Some(t) = p.get("transform") {
+                m.insert("imageTransform".into(), matrix_json(t));
+            }
         }
         _ => return None,
     }
