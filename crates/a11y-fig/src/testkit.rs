@@ -819,9 +819,18 @@ const CLIPBOARD_IMAGE: &[u8] = &[
 
 /// A clipboard message selecting the Card frame from the sample file.
 pub fn clipboard_fig() -> Vec<u8> {
+    clipboard_fig_with_image(Some(CLIPBOARD_IMAGE))
+}
+
+/// A clipboard selection with an image reference but no embedded bytes.
+pub fn clipboard_fig_with_missing_image() -> Vec<u8> {
+    clipboard_fig_with_image(None)
+}
+
+fn clipboard_fig_with_image(image: Option<&[u8]>) -> Vec<u8> {
     let schema = figma_like_schema();
     let root = schema.find("Message").unwrap();
-    let V::Message(mut message) = sample_message_with_image(Some(CLIPBOARD_IMAGE)) else { unreachable!() };
+    let V::Message(mut message) = sample_message_with_image(image) else { unreachable!() };
     let region = msg(vec![("nodes", V::Array(vec![guid(1, 1)]))]);
     message.push(("clipboardSelectionRegions".into(), V::Array(vec![region])));
     let body = schema.encode_message(root, &V::Message(message)).unwrap();

@@ -208,6 +208,24 @@ mod tests {
     }
 
     #[test]
+    fn figma_paste_keeps_editable_layers_when_image_bytes_are_unavailable() {
+        let bytes = a11y_fig::testkit::clipboard_fig_with_missing_image();
+        let html = format!(r#"<span data-buffer="<!--(figma){}(/figma)-->"></span>"#, STANDARD.encode(bytes));
+        let mut doc = Document::new("Destination");
+        doc.add_page("Page 1");
+        let mut app = App::new(doc);
+
+        assert!(paste_figma(&mut app, &html, Vec2::ZERO));
+        let card = app.doc.get(app.selection[0]).unwrap();
+        let text = app.doc.get(card.children[0]).unwrap().kind.any_text().unwrap();
+        assert_eq!(text.content, "Hi \u{1F600}!");
+        assert!(app.doc.images.is_empty());
+        assert_eq!(a11y_fig::image_refs(&app.doc).len(), 1);
+        assert!(app.figma_image_downloads.is_none());
+        assert!(app.toast.as_ref().unwrap().text.contains("Open a local .fig copy"));
+    }
+
+    #[test]
     fn external_plain_text_creates_an_editable_layer_and_undoes() {
         let mut doc = Document::new("Destination");
         let page = doc.add_page("Page 1");
