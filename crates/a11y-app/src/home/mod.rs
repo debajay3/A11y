@@ -283,7 +283,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     h.drop_rects.clear();
     let mut acts = Vec::new();
     let profile = cfg!(feature = "enhanced-desktop").then(|| app.author());
-    sidebar::show(&mut h, ui, side, &mut acts, app.organizations.as_ref(), profile.as_deref(), app.accounts.session.as_ref().is_some_and(|s| s.user.admin));
+    sidebar::show(&mut h, ui, side, &mut acts, app.organizations.as_ref(), profile.as_deref(), &app.accounts);
     let organization = app.organizations.as_ref().map(|workspace| {
         workspace.organizations().iter().find(|org| Some(org.id.as_str()) == workspace.active()).map_or("Local workspace", |org| org.name.as_str())
     });

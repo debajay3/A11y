@@ -512,3 +512,31 @@ fn profile_dropdown_offers_sign_out_without_removing_local_files() {
     assert_eq!(s.app().home.as_ref().unwrap().snap.files.len(), before);
     assert_eq!(s.shell.app.author(), "Guest");
 }
+
+#[test]
+fn local_testing_edits_survive_reopening_without_a_server() {
+    if !crate::accounts::LOCAL_TESTING_RELEASE {
+        return;
+    }
+    let (mut s, dir) = home_sim();
+    s.shell.app.accounts.load();
+    let id = file_id(&s, "Welcome");
+    s.shell.app.open_library_file(&id);
+    s.frame(vec![]);
+    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    s.shell.app.rename(layer, "Saved without login");
+    s.shell.app.go_home();
+    s.frame(vec![]);
+    assert!(s.app().accounts.ready() && s.app().accounts.session.is_none());
+    crate::home::apply(&mut s.shell.app, Act::PublishShared(id.clone()));
+    assert!(s.app().workspace.draft.is_none());
+    crate::home::apply(&mut s.shell.app, Act::Go(Section::Shared));
+    s.frame(vec![]);
+    assert!(!s.app().workspace.configured());
+    let mut reopened = Sim::with(Options { home: true, library: Some(dir.0.clone()), ..Default::default() });
+    reopened.shell.app.accounts.load();
+    reopened.shell.app.open_library_file(&id);
+    reopened.frame(vec![]);
+    assert_eq!(reopened.app().doc.get(layer).unwrap().name, "Saved without login");
+    assert!(reopened.app().accounts.session.is_none());
+}

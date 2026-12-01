@@ -62,7 +62,7 @@ impl Shell {
     pub fn new(cc: &eframe::CreationContext<'_>, mut opts: Options) -> Self {
         // A real launch always has a library; screenshot runs only touch it for the home screen.
         if opts.library.is_none() && (opts.screenshot.is_none() || opts.home) {
-            opts.library = Some(a11y_library::Library::default_root());
+            opts.library = Some(crate::accounts::startup_library_root());
         }
         opts.home = opts.wants_home();
         let screenshot = opts.screenshot.is_some();
@@ -151,7 +151,7 @@ impl Shell {
             crate::vecfixture::apply(&mut app, f);
         }
         if let Some(root) = opts.library.clone() {
-            let root = if cfg!(feature = "enhanced-desktop") && opts.open_id.is_none() && root == a11y_library::Library::default_root() {
+            let root = if cfg!(feature = "enhanced-desktop") && opts.open_id.is_none() && root == crate::accounts::startup_library_root() {
                 app.workspace_root(root)
             } else {
                 root

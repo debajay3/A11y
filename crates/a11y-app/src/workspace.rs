@@ -172,6 +172,10 @@ impl App {
     }
 
     pub fn publish_to_workspace(&mut self, text: String) {
+        if self.accounts.local_testing {
+            self.show_toast("Local testing mode: save files on this computer. Shared publishing requires an account server.", false);
+            return;
+        }
         let again = text.clone();
         if !self.leave_ok(move |app| app.publish_to_workspace(again)) {
             return;
@@ -189,6 +193,16 @@ impl App {
 // Depth: existing thin separators; Inter typography; 8px spacing. Signature: persistent shared file + server status.
 // Avoid a second dashboard, duplicate local cards, or a technical session-link list: use one shared library in navigation.
 pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, search: &str) -> Option<(String, String)> {
+    if app.accounts.local_testing {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(24.0)), |ui| {
+            ui.heading("Local testing mode");
+            ui.label("No login or server is needed to use the editor.");
+            ui.label("Create and open files in Projects. Your work is saved on this computer.");
+            ui.add_space(12.0);
+            ui.label("The shared library and team permissions require an account server and are unavailable in this testing release.");
+        });
+        return None;
+    }
     let ctx = ui.ctx().clone();
     let mut w = std::mem::take(&mut app.workspace);
     let mut opened = None;

@@ -1,7 +1,7 @@
 use crate::{theme, widgets};
 use egui::{Align2, Id, Rect, Sense, Ui, Vec2};
 
-pub(crate) fn show(ui: &mut Ui, area: Rect, name: &str, anchor: &mut Option<Rect>, actions: &mut Vec<crate::home::Act>, admin: bool) {
+pub(crate) fn show(ui: &mut Ui, area: Rect, name: &str, anchor: &mut Option<Rect>, actions: &mut Vec<crate::home::Act>, accounts: &crate::accounts::Accounts) {
     let response = ui.interact(area, Id::new("home-profile"), Sense::click());
     let painter = ui.painter().with_clip_rect(area);
     widgets::button_bg(&painter, area, &response, false, theme::cr(theme::RADIUS_MEDIUM));
@@ -18,8 +18,11 @@ pub(crate) fn show(ui: &mut Ui, area: Rect, name: &str, anchor: &mut Option<Rect
     }
     use crate::widgets::menu::{popup_menu, MenuItem, MenuResult};
     if let Some(rect) = *anchor {
-        let mut items = vec![MenuItem::new("Edit display name"), MenuItem::new("Sign out")];
-        if admin {
+        let mut items = vec![MenuItem::new("Edit display name")];
+        if !accounts.local_testing {
+            items.push(MenuItem::new("Sign out"));
+        }
+        if !accounts.local_testing && accounts.session.as_ref().is_some_and(|s| s.user.admin) {
             items.push(MenuItem::new("Admin · People and access"));
         }
         match popup_menu(ui.ctx(), Id::new("profile-menu"), rect.left_bottom(), rect.width(), &items, Some(rect)) {

@@ -9,6 +9,19 @@ use std::{
     sync::mpsc::{self, Receiver},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+// Temporary desktop rollout switch. Server authentication is deliberately unchanged.
+// Set false to restore mandatory account login in a subsequent release.
+pub const LOCAL_TESTING_RELEASE: bool = true;
+
+pub(crate) fn startup_library_root() -> std::path::PathBuf {
+    let root = a11y_library::Library::default_root();
+    if LOCAL_TESTING_RELEASE {
+        root.join("local-testing")
+    } else {
+        root
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct User {
     pub id: String,
@@ -38,6 +51,7 @@ enum Reply {
     Done,
 }
 pub struct Accounts {
+    pub local_testing: bool,
     pub enabled: bool,
     pub server: String,
     pub session: Option<Session>,
@@ -66,6 +80,7 @@ pub struct Accounts {
 impl Default for Accounts {
     fn default() -> Self {
         Self {
+            local_testing: false,
             enabled: false,
             server: "https://10.20.25.165:49180".into(),
             session: None,
@@ -145,6 +160,11 @@ pub fn request(server: &str, token: &str, method: &str, path: &str, body: Option
 }
 impl Accounts {
     pub fn load(&mut self) {
+        if LOCAL_TESTING_RELEASE {
+            // Do not load, revoke, or erase saved account credentials for local testing.
+            *self = Self { local_testing: true, ..Self::default() };
+            return;
+        }
         self.enabled = true;
         if let Ok(entry) = vault() {
             if let Ok(value) = entry.get_password() {
@@ -512,6 +532,23 @@ mod tests {
         assert!(!out.shapes.is_empty());
         assert!(app.accounts.session.is_none());
     }
+    #[test]
+    fn local_testing_startup_needs_no_session_and_uses_a_separate_library() {
+        if !LOCAL_TESTING_RELEASE {
+            return;
+        }
+        let mut app = App::new(crate::demo::demo_document());
+        app.accounts.load();
+        assert!(app.accounts.local_testing);
+        assert!(!app.accounts.enabled);
+        assert!(app.accounts.ready());
+        assert!(app.accounts.session.is_none() && app.accounts.pending.is_none());
+        assert_eq!(startup_library_root(), a11y_library::Library::default_root().join("local-testing"));
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| assert!(!app.account_gate(ui)));
+        assert!(app.accounts.pending.is_none(), "local editing must not start authentication requests");
+    }
+
     #[test]
     fn refuses_plaintext_or_credential_bearing_server_addresses() {
         for server in ["http://127.0.0.1:49180", "https://name:password@example.com", "https://example.com/path", "https://example.com?token=x"] {
