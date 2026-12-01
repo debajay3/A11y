@@ -483,6 +483,23 @@ fn library_styles_list(app: &mut App, ui: &mut Ui, pane: &mut Pane, target: &[No
 
 /// Unique colours of the selection subtree; editing one replaces it everywhere.
 fn selection_colors_section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
+    if let [id] = sel {
+        if app.doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Frame(_)) && !n.children.is_empty()) {
+            let state = ui.id().with(("container-colors", id));
+            let expanded = ui.data(|data| data.get_temp::<bool>(state)).unwrap_or_default();
+            if !expanded {
+                section_sep(ui, pane, false);
+                title(ui, pane, "Selection colors", None, false);
+                let row = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W, theme::FIELD_HEIGHT);
+                widgets::record(ui, "show-selection-colors", row);
+                if ui.put(row, egui::Button::new(crate::i18n::tr("Show colors"))).clicked() {
+                    ui.data_mut(|data| data.insert_temp(state, true));
+                }
+                row_end(pane);
+                return;
+            }
+        }
+    }
     let cols = crate::styles::selection_colors(&app.doc, sel);
     let nested = sel.iter().any(|s| app.doc.get(*s).map(|n| !n.children.is_empty()).unwrap_or(false));
     if cols.is_empty() || !(cols.len() >= 2 || sel.len() > 1 || nested) {
@@ -523,6 +540,9 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
 
     // ---- header: name + quick toggles
     pane.y += theme::RIGHT_SELECTION_HEADER_Y - theme::RIGHT_CONTENT_TOP;
+    if is_frame && !multi {
+        sublabel(ui, pane, n0.kind.default_name());
+    }
     let name_r = pane.rect(theme::RIGHT_NAME_FIELD_X - 1.0, 0.0, theme::RIGHT_NAME_FIELD_W, theme::FIELD_HEIGHT);
     if multi {
         ui.painter().text(
@@ -670,6 +690,14 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     // ---- Appearance
     section_sep(ui, pane, false);
     title(ui, pane, "Appearance", None, false);
+    if is_frame && !multi {
+        for (i, label) in ["Opacity", "Corner radius"].into_iter().enumerate() {
+            let r = pane.col(i, 0.0);
+            let pos = Pos2::new(r.left(), r.top() + theme::SUBLABEL_HEIGHT / 2.0);
+            ui.painter().text(pos, Align2::LEFT_CENTER, crate::i18n::tr(label), theme::font_small_medium(), theme::TEXT_SECONDARY);
+        }
+        pane.y += theme::SUBLABEL_HEIGHT + 4.0;
+    }
     let op = common(app, sel, |n| (n.opacity * 100.0).round());
     let op_r = pane.col(0, 0.0);
     if let Some(v) = var_bind::numeric(app, ui, op_r, sel, &["opacity"], |ui| field::num_field(ui, op_r, "opacity", Prefix::Icon(Icon::Opacity), op, "%")) {
@@ -687,15 +715,8 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         }
     }
     row_end(pane);
-    if is_frame {
-        let clip = n0.kind.frame_props().map(|f| f.clips_content).unwrap_or(false);
-        if let Some(v) = checkbox(ui, pane, "clip", "Clip content", clip) {
-            app.edit_nodes(sel, |n| {
-                if let Some(f) = n.kind.frame_props_mut() {
-                    f.clips_content = v;
-                }
-            });
-        }
+    if is_frame && !al_frame {
+        clip_content_ui(app, ui, pane, sel, &n0);
     }
     if is_frame {
         var_bind::mode_rows(app, ui, pane, sel);
@@ -862,16 +883,18 @@ fn auto_layout_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], a
             }
         });
     }
-    let gap_r = pane.col(1, 0.0);
+    row_end(pane);
+    dimensions_ui(app, ui, pane, sel, false);
+    let _ = parent_al;
+    resizing_ui(app, ui, pane, sel, n0);
+    sublabel(ui, pane, "Gap");
+    let gap_r = pane.col(0, 0.0);
     if let Some(v) = var_bind::numeric(app, ui, gap_r, sel, &["itemSpacing"], |ui| {
         field::num_field(ui, gap_r, "al-gap", Prefix::Icon(Icon::Spacing), Some(a.item_spacing), "")
     }) {
         update_al(app, sel, |al| al.item_spacing = v);
     }
     row_end(pane);
-    dimensions_ui(app, ui, pane, sel, false);
-    let _ = parent_al;
-    resizing_ui(app, ui, pane, sel, n0);
     sublabel(ui, pane, "Padding");
     let ph = a.padding[1].max(a.padding[3]);
     let pv = a.padding[0].max(a.padding[2]);
@@ -906,7 +929,12 @@ fn auto_layout_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], a
         LayoutAlign::End => 2,
         _ => 0,
     };
-    let al_icons = [Icon::AlignLeft, Icon::AlignHCenter, Icon::AlignRight];
+    let horizontal = [Icon::AlignLeft, Icon::AlignHCenter, Icon::AlignRight];
+    let vertical = [Icon::AlignTop, Icon::AlignVCenter, Icon::AlignBottom];
+    let (al_icons, cross_icons) = match a.direction {
+        LayoutDirection::Horizontal => (horizontal, vertical),
+        LayoutDirection::Vertical => (vertical, horizontal),
+    };
     if let Some(i) = segmented(ui, pane, theme::SECTION_CONTENT_X, "al-main", &al_icons, Some(pi.min(2))) {
         update_al(app, sel, |al| al.primary_align = [LayoutAlign::Start, LayoutAlign::Center, LayoutAlign::End][i]);
     }
@@ -915,12 +943,23 @@ fn auto_layout_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], a
     if sbr.clicked() {
         update_al(app, sel, |al| al.primary_align = if pi == 3 { LayoutAlign::Start } else { LayoutAlign::SpaceBetween });
     }
-    let v_icons = [Icon::AlignTop, Icon::AlignVCenter, Icon::AlignBottom];
-    if let Some(i) = segmented(ui, pane, theme::FIELD_COL_X[1] + 16.0, "al-cross", &v_icons, Some(ci)) {
+    if let Some(i) = segmented(ui, pane, theme::FIELD_COL_X[1] + 16.0, "al-cross", &cross_icons, Some(ci)) {
         update_al(app, sel, |al| al.counter_align = [LayoutAlign::Start, LayoutAlign::Center, LayoutAlign::End][i]);
     }
     row_end(pane);
+    clip_content_ui(app, ui, pane, sel, n0);
     pane.y += 4.0;
+}
+
+fn clip_content_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], n0: &Node) {
+    let clip = n0.kind.frame_props().map(|f| f.clips_content).unwrap_or(false);
+    if let Some(v) = checkbox(ui, pane, "clip", "Clip content", clip) {
+        app.edit_nodes(sel, |n| {
+            if let Some(f) = n.kind.frame_props_mut() {
+                f.clips_content = v;
+            }
+        });
+    }
 }
 
 fn update_al(app: &mut App, sel: &[NodeId], f: impl Fn(&mut AutoLayout)) {
