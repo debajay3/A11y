@@ -562,7 +562,7 @@ pub fn text_command(app: &mut App, cmd: TextCmd) {
                     let len = t.content.len();
                     richtext::toggle_list(t, 0..len, kind);
                 }
-                c => richtext::apply_all(t, &style_fn(c, Some(&sum))),
+                c => richtext::apply_all(t, style_fn(c, Some(&sum))),
             }
             if is_text {
                 n.size = layout::fit_text(t, n.size);

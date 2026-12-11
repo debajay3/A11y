@@ -73,7 +73,7 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     app.canvas_rect = inactive;
     let mut preview = ui.new_child(egui::UiBuilder::new().max_rect(inactive));
     preview.set_clip_rect(inactive.intersect(ui.clip_rect()));
-    canvas::tiles::paint(app, &mut preview, inactive);
+    canvas::tiles::paint(app, &preview, inactive);
     split.swap(app);
     app.canvas_rect = active;
     ui.painter().rect_filled(divider, 0.0, theme::BG_SECONDARY);

@@ -21,7 +21,7 @@ fn audit(label: &str, opts: Options) -> Vec<lint::Finding> {
     // behind the popup that happen to overlap its text centres.
     let menu_rows: Vec<_> =
         texts.iter().filter_map(|t| s.ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(("test-rect", format!("menu-item-{}", t.text)))))).collect();
-    let (menu_text, other_text): (Vec<_>, Vec<_>) = texts.into_iter().partition(|t| menu_rows.iter().any(|row| *row == t.clip));
+    let (menu_text, other_text): (Vec<_>, Vec<_>) = texts.into_iter().partition(|t| menu_rows.contains(&t.clip));
     let mut out = lint::check_text(&other_text, &boxes);
     out.extend(lint::check_text(&menu_text, &menu_rows));
     out.extend(lint::check_icons(&lint::take_icons()));

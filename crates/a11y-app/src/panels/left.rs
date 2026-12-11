@@ -80,7 +80,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
             y += 36.0;
         }
         let n = visible_pages(app).len();
-        let visible = n.max(1).min(theme::PAGES_MAX_VISIBLE_ROWS);
+        let visible = n.clamp(1, theme::PAGES_MAX_VISIBLE_ROWS);
         let list_h = if pages_fill { (layers_bottom_y - y - 8.0).max(0.0) } else { visible as f32 * theme::PAGE_ROW_HEIGHT };
         let list = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(inner.width(), list_h));
         widgets::record(ui, "pages-list", list);
