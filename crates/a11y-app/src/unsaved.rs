@@ -55,6 +55,12 @@ impl App {
 
     /// Opens `open` now, or asks first when that would discard unsaved work.
     pub fn request_open(&mut self, open: Open) {
+        if let Open::Link(link) = &open {
+            if let Some(id) = crate::desktop::file_link::parse(link) {
+                self.open_library_file(&id);
+                return;
+            }
+        }
         if self.has_unsaved_work() {
             self.pending_open = Some(open);
         } else {

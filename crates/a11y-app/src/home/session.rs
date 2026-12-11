@@ -73,6 +73,8 @@ impl App {
                     Ok(None) => {}
                     Err(e) => self.show_toast(format!("Could not create the sample project: {e}"), true),
                 }
+                self.ui.hide_hover_highlight = crate::comments::settings::load_flag(&root, "hide_hover_highlight").unwrap_or(false);
+                self.ui.no_pixel_snap = crate::comments::settings::load_flag(&root, "no_pixel_snap").unwrap_or(false);
                 self.lib = Some(lib);
                 self.load_ai_settings();
             }
@@ -272,6 +274,19 @@ impl App {
         }
     }
 
+    pub(crate) fn new_draft_file(&mut self) {
+        self.new_draft_of(DocumentKind::Design);
+    }
+
+    pub(crate) fn new_draft_of(&mut self, kind: DocumentKind) {
+        let Some(lib) = self.lib.clone() else { return };
+        if let Err(error) = lib.ensure_drafts() {
+            self.show_toast(format!("Cannot create draft: {error}"), true);
+            return;
+        }
+        self.new_library_file_of(Some((a11y_library::DRAFTS_ID.into(), None)), kind);
+    }
+
     /// File → New file: next to the open library file when there is one.
     pub fn new_file_here(&mut self) {
         let target = self.lib_file.as_ref().map(|f| (f.project_id.clone(), None));
@@ -285,6 +300,39 @@ impl App {
     }
 
     /// Writes the open library file (no toast); also refreshes its thumbnail.
+    pub(crate) fn duplicate_active_file(&mut self) {
+        if self.read_only() || self.collab.active() {
+            return;
+        }
+        if let Err(error) = self.save_library_file() {
+            self.show_toast(error, true);
+            return;
+        }
+        let (Some(lib), Some(file)) = (self.lib.clone(), self.lib_file.clone()) else { return };
+        match lib.duplicate_file(&file.id) {
+            Ok(copy) => {
+                if let Some(home) = &mut self.home {
+                    home.dirty = true;
+                }
+                self.open_library_file(&copy.id);
+            }
+            Err(error) => self.show_toast(format!("Cannot duplicate file: {error}"), true),
+        }
+    }
+
+    pub(crate) fn move_active_file(&mut self) {
+        if self.read_only() || self.collab.active() {
+            return;
+        }
+        if let Err(error) = self.save_library_file() {
+            self.show_toast(error, true);
+            return;
+        }
+        if let Some(file) = &self.lib_file {
+            super::apply(self, super::Act::MoveTo(file.id.clone()));
+        }
+    }
+
     pub fn save_library_file(&mut self) -> Result<(), String> {
         self.write_library_file(false).map(|_| ())
     }
@@ -382,21 +430,27 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
 
+    /// Persist the catalog name before changing any visible document state.
+    pub(crate) fn rename_library_file_by_id(&mut self, id: &str, name: &str) -> a11y_library::Result<()> {
+        let Some(lib) = self.lib.clone() else { return Ok(()) };
+        let name = name.trim();
+        lib.rename_file(id, name)?;
+        if let Some(file) = self.lib_file.as_mut().filter(|file| file.id == id) {
+            file.name = name.to_owned();
+            self.doc.name = name.to_owned();
+        }
+        self.rename_document_tab(id, name);
+        if let Some(home) = self.home.as_mut() {
+            home.dirty = true;
+        }
+        Ok(())
+    }
+
     /// Renames the open library file (header double-click).
     pub fn rename_library_file(&mut self, name: &str) {
-        let (Some(lib), Some(lf)) = (self.lib.clone(), self.lib_file.clone()) else { return };
-        let name = name.trim();
-        if name.is_empty() || name == lf.name {
-            return;
-        }
-        match lib.rename_file(&lf.id, name) {
-            Ok(()) => {
-                if let Some(f) = self.lib_file.as_mut() {
-                    f.name = name.to_string();
-                }
-                self.doc.name = name.to_string();
-            }
-            Err(e) => self.show_toast(format!("Cannot rename: {e}"), true),
+        let Some(file) = self.lib_file.clone() else { return };
+        if let Err(error) = self.rename_library_file_by_id(&file.id, name) {
+            self.show_toast(format!("Cannot rename: {error}"), true);
         }
     }
 

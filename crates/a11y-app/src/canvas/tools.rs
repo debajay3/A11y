@@ -85,7 +85,7 @@ impl Tool {
             Tool::Ellipse => "O",
             Tool::Polygon => "",
             Tool::Star => "",
-            Tool::Image => "Ctrl+Shift+K",
+            Tool::Image => "Ctrl+Shift+I",
             Tool::Pen => "P",
             Tool::Pencil => "Shift+P",
             Tool::Text => "T",

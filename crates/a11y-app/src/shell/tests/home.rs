@@ -540,3 +540,653 @@ fn local_testing_edits_survive_reopening_without_a_server() {
     assert_eq!(reopened.app().doc.get(layer).unwrap().name, "Saved without login");
     assert!(reopened.app().accounts.session.is_none());
 }
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn top_tab_rename_persists_without_changing_other_files() {
+    let (mut s, _d) = home_sim();
+    let library = lib(&s);
+    let first = library.all_files()[0].clone();
+    let mut doc = Document::new("Second");
+    doc.add_page("Page 1");
+    let second = library.create_file(&first.project, None, "Second", &doc).unwrap();
+    open(&mut s, "Welcome");
+    let tab = s.rect_of(&format!("document-tab-{}", first.id));
+    double_click(&mut s, tab.center());
+    s.frame(vec![]);
+    assert!(s.app().dialog.is_none(), "rename stays inside the tab");
+    s.rect_of("tab-rename-input");
+    s.type_text("  Design review  ");
+    s.key(Key::Enter);
+    assert!(s.app().dialog.is_none());
+    assert_eq!(s.app().doc.name, "Design review");
+    assert_eq!(s.app().lib_file.as_ref().unwrap().name, "Design review");
+    assert!(s.app().title().starts_with("Design review - "));
+    assert_eq!(library.file(&first.id).unwrap().name, "Design review");
+    assert_eq!(library.file(&second.id).unwrap().name, "Second");
+    s.shell.app.open_library_file(&second.id);
+    s.shell.app.open_library_file(&first.id);
+    assert_eq!(s.app().doc.name, "Design review");
+    s.shell.app.open_desktop_home();
+    s.frame(vec![]);
+    assert!(s.app().home.as_ref().unwrap().snap.files.iter().any(|f| f.name == "Design review"));
+}
+
+#[test]
+fn file_rename_failure_keeps_name_and_allows_retry() {
+    let (mut s, _d) = home_sim();
+    open(&mut s, "Welcome");
+    let library = lib(&s);
+    let file = library.all_files()[0].clone();
+    assert!(s.shell.app.rename_library_file_by_id(&file.id, "  ").is_err());
+    assert_eq!(s.app().doc.name, "Welcome");
+    // Block the atomic manifest write without damaging the existing catalog.
+    let blocked = library.root().join("projects").join(&file.project).join("project.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    crate::home::apply(&mut s.shell.app, Act::RenameFile(file.id.clone()));
+    let mut dialog = s.shell.app.dialog.take().unwrap();
+    dialog.input = Some("Retry name".into());
+    crate::home::dialog::finish(&mut s.shell.app, dialog);
+    assert_eq!(s.app().doc.name, "Welcome");
+    assert_eq!(library.file(&file.id).unwrap().name, "Welcome");
+    let dialog = s.shell.app.dialog.take().expect("failed rename stays open");
+    assert_eq!(dialog.input.as_deref(), Some("Retry name"));
+    std::fs::remove_dir(blocked).unwrap();
+    crate::home::dialog::finish(&mut s.shell.app, dialog);
+    assert_eq!(s.app().doc.name, "Retry name");
+    assert_eq!(library.file(&file.id).unwrap().name, "Retry name");
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn top_tab_rename_rejects_blank_and_escape_cancels() {
+    let (mut s, _d) = home_sim();
+    open(&mut s, "Welcome");
+    let id = s.app().lib_file.as_ref().unwrap().id.clone();
+    let tab = s.rect_of(&format!("document-tab-{id}"));
+    double_click(&mut s, tab.center());
+    s.frame(vec![]);
+    s.type_text("   ");
+    s.key(Key::Enter);
+    assert!(s.app().dialog.is_none());
+    assert_eq!(lib(&s).file(&id).unwrap().name, "Welcome");
+    s.key(Key::Escape);
+    assert!(s.app().dialog.is_none());
+    assert_eq!(s.app().doc.name, "Welcome");
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn inline_tab_rename_can_retry_after_a_save_failure() {
+    let (mut s, _d) = home_sim();
+    open(&mut s, "Welcome");
+    let library = lib(&s);
+    let file = library.all_files()[0].clone();
+    let blocked = library.root().join("projects").join(&file.project).join("project.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    let tab = s.rect_of(&format!("document-tab-{}", file.id));
+    double_click(&mut s, tab.center());
+    s.frame(vec![]);
+    s.type_text("Retry inline");
+    s.key(Key::Enter);
+    assert_eq!(s.app().doc.name, "Welcome");
+    assert!(s.app().dialog.is_none());
+    std::fs::remove_dir(blocked).unwrap();
+    s.key(Key::Enter);
+    assert_eq!(s.app().doc.name, "Retry inline");
+    assert_eq!(library.file(&file.id).unwrap().name, "Retry inline");
+}
+
+#[cfg(feature = "enhanced-desktop")]
+fn three_open_tabs() -> (Sim, TmpDir, Vec<String>) {
+    let (mut s, dir) = home_sim();
+    let library = lib(&s);
+    let first = library.all_files()[0].clone();
+    let mut ids = vec![first.id];
+    for name in ["Second", "Third"] {
+        let mut doc = Document::new(name);
+        doc.add_page("Page 1");
+        ids.push(library.create_file(&first.project, None, name, &doc).unwrap().id);
+    }
+    for id in &ids {
+        s.shell.app.open_library_file(id);
+    }
+    s.frame(vec![]);
+    s.frame(vec![]);
+    (s, dir, ids)
+}
+
+#[cfg(feature = "enhanced-desktop")]
+fn tab_menu(s: &mut Sim, id: &str, command: &str) {
+    let tab = s.rect_of(&format!("document-tab-{id}"));
+    s.right_click(tab.center());
+    s.frame(vec![]);
+    click_rect(s, command);
+    s.frame(vec![]);
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn close_other_tabs_saves_active_edits_and_opens_the_kept_tab() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    s.shell.app.doc.name = "Edited third".into();
+    tab_menu(&mut s, &ids[0], "Close other local tabs");
+    assert_eq!(s.app().open_document_tab_ids(), vec![ids[0].clone()]);
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, ids[0]);
+    assert_eq!(lib(&s).load_file(&ids[2]).unwrap().name, "Edited third");
+    assert_eq!(lib(&s).all_files().len(), 3, "closing tabs does not delete files");
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn close_tabs_to_right_preserves_left_tabs_and_rightmost_is_a_noop() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    tab_menu(&mut s, &ids[2], "Close local tabs to the right");
+    assert_eq!(s.app().open_document_tab_ids(), ids);
+    tab_menu(&mut s, &ids[1], "Close local tabs to the right");
+    assert_eq!(s.app().open_document_tab_ids(), ids[..2]);
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, ids[1]);
+    tab_menu(&mut s, &ids[0], "Close tab");
+    assert_eq!(s.app().open_document_tab_ids(), vec![ids[1].clone()]);
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn close_other_tabs_keeps_every_tab_when_active_save_fails() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    let library = lib(&s);
+    let file = library.file(&ids[2]).unwrap();
+    s.shell.app.doc.name = "Unsaved third".into();
+    let path = library.root().join("projects").join(&file.project).join("files").join(format!("{}.desigma", file.id));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    tab_menu(&mut s, &ids[0], "Close other local tabs");
+    assert_eq!(s.app().open_document_tab_ids(), ids);
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, ids[2]);
+    assert_eq!(s.app().doc.name, "Unsaved third");
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn close_all_tabs_saves_and_returns_home_without_deleting_files() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    s.shell.app.doc.name = "Saved before closing all".into();
+    tab_menu(&mut s, &ids[2], "Close all local tabs");
+    assert!(s.app().open_document_tab_ids().is_empty());
+    assert!(s.app().home.is_some());
+    assert_eq!(lib(&s).all_files().len(), 3);
+    assert_eq!(lib(&s).load_file(&ids[2]).unwrap().name, "Saved before closing all");
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn close_all_tabs_preserves_tabs_when_saving_fails() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    let library = lib(&s);
+    let file = library.file(&ids[2]).unwrap();
+    s.shell.app.doc.name = "Unsaved".into();
+    let path = library.root().join("projects").join(&file.project).join("files").join(format!("{}.desigma", file.id));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    tab_menu(&mut s, &ids[2], "Close all local tabs");
+    assert_eq!(s.app().open_document_tab_ids(), ids);
+    assert!(s.app().home.is_none());
+    assert_eq!(s.app().doc.name, "Unsaved");
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn pin_moves_tab_to_front_and_unpin_keeps_file_open() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    tab_menu(&mut s, &ids[2], "tab-pin");
+    assert_eq!(s.app().open_document_tab_ids()[0], ids[2]);
+    assert!(s.rect_of(&format!("document-tab-{}", ids[2])).width() <= 40.0);
+    tab_menu(&mut s, &ids[2], "tab-pin");
+    assert!(s.rect_of(&format!("document-tab-{}", ids[2])).width() > 40.0);
+    assert_eq!(s.app().open_document_tab_ids().len(), 3);
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn split_uses_one_document_with_independent_views_and_closes_cleanly() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    tab_menu(&mut s, &ids[2], "tab-split");
+    assert!(s.app().desktop_tabs.split.is_some());
+    let left = s.rect_of("split-left");
+    let right = s.rect_of("split-right");
+    assert!(left.right() < right.left());
+    s.shell.app.view.zoom = 0.73;
+    s.click(right.center());
+    assert_ne!(s.app().view.zoom, 0.73);
+    s.shell.app.view.zoom = 0.42;
+    s.shell.app.doc.name = "One document".into();
+    s.shell.app.changed();
+    s.click(left.center());
+    assert_eq!(s.app().view.zoom, 0.73);
+    assert_eq!(s.app().doc.name, "One document");
+    s.click(right.center());
+    assert_eq!(s.app().view.zoom, 0.42);
+    tab_menu(&mut s, &ids[2], "tab-split");
+    assert!(s.app().desktop_tabs.split.is_none());
+    assert_eq!(s.app().doc.name, "One document");
+    s.shell.app.save_library_file().unwrap();
+    assert_eq!(lib(&s).load_file(&ids[2]).unwrap().name, "One document");
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn split_on_another_tab_creates_a_fresh_split() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    tab_menu(&mut s, &ids[2], "tab-split");
+    tab_menu(&mut s, &ids[0], "tab-split");
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, ids[0]);
+    assert!(s.app().desktop_tabs.split.is_some());
+    s.shell.app.open_library_file(&ids[1]);
+    s.frame(vec![]);
+    assert!(s.app().desktop_tabs.split.is_none());
+}
+
+#[test]
+fn local_file_links_reopen_the_file_without_joining_a_session() {
+    let (mut s, _dir) = home_sim();
+    let id = file_id(&s, "Welcome");
+    let link = crate::desktop::file_link::create(&id);
+    assert!(crate::instance::valid_link(&link));
+    s.shell.app.request_open(crate::instance::Open::Link(link));
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, id);
+    assert!(s.app().home.is_none());
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn move_window_saves_before_launch_and_keeps_tab_on_launch_failure() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    s.shell.app.doc.name = "Saved for new window".into();
+    crate::desktop::tabs::move_window_with(&mut s.shell.app, ids[2].clone(), |root, id| {
+        let library = Library::open(root).unwrap();
+        assert_eq!(library.load_file(id).unwrap().name, "Saved for new window");
+        Err(std::io::Error::other("simulated launch failure"))
+    });
+    assert_eq!(s.app().open_document_tab_ids(), ids);
+    assert!(s.app().home.is_none());
+    crate::desktop::tabs::move_window_with(&mut s.shell.app, ids[2].clone(), |_, _| Ok(()));
+    assert_eq!(s.app().open_document_tab_ids(), ids[..2]);
+    assert!(s.app().home.is_some());
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn named_groups_collect_tabs_and_allow_removal() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    let tab = s.rect_of(&format!("document-tab-{}", ids[2]));
+    s.right_click(tab.center());
+    s.frame(vec![]);
+    click_rect(&mut s, "tab-group-menu");
+    s.frame(vec![]);
+    click_rect(&mut s, "tab-group-name");
+    s.type_text("Review");
+    click_rect(&mut s, "tab-group-create");
+    s.key(Key::Escape);
+    s.frame(vec![]);
+    let tab = s.rect_of(&format!("document-tab-{}", ids[0]));
+    s.right_click(tab.center());
+    s.frame(vec![]);
+    click_rect(&mut s, "tab-group-menu");
+    s.frame(vec![]);
+    click_rect(&mut s, "tab-group-Review");
+    s.key(Key::Escape);
+    s.frame(vec![]);
+    assert_eq!(s.app().open_document_tab_ids(), vec![ids[1].clone(), ids[0].clone(), ids[2].clone()]);
+    let tab = s.rect_of(&format!("document-tab-{}", ids[0]));
+    s.right_click(tab.center());
+    s.frame(vec![]);
+    click_rect(&mut s, "tab-group-menu");
+    s.frame(vec![]);
+    click_rect(&mut s, "tab-remove-group");
+    s.key(Key::Escape);
+    s.frame(vec![]);
+    assert_eq!(s.app().open_document_tab_ids().len(), 3);
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn split_edits_share_undo_and_autosave_across_panes() {
+    let (mut s, _dir) = home_sim();
+    open(&mut s, "Welcome");
+    let id = s.app().lib_file.as_ref().unwrap().id.clone();
+    tab_menu(&mut s, &id, "tab-split");
+    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    let original = s.app().doc.get(layer).unwrap().name.clone();
+    s.shell.app.rename(layer, "Split edit");
+    let right = s.rect_of("split-right");
+    s.click(right.center());
+    assert_eq!(s.app().doc.get(layer).unwrap().name, "Split edit");
+    assert!(s.shell.app.undo());
+    assert_eq!(s.app().doc.get(layer).unwrap().name, original);
+    s.shell.app.rename(layer, "Autosaved split edit");
+    wait(&mut s, 4.0);
+    assert_eq!(lib(&s).load_file(&id).unwrap().get(layer).unwrap().name, "Autosaved split edit");
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn move_window_never_launches_when_saving_fails() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    let library = lib(&s);
+    let file = library.file(&ids[2]).unwrap();
+    s.shell.app.doc.name = "Unsaved before move".into();
+    let path = library.root().join("projects").join(&file.project).join("files").join(format!("{}.desigma", file.id));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    crate::desktop::tabs::move_window_with(&mut s.shell.app, ids[2].clone(), |_, _| panic!("must save before launching"));
+    assert_eq!(s.app().open_document_tab_ids(), ids);
+    assert_eq!(s.app().doc.name, "Unsaved before move");
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn dragging_tabs_creates_and_joins_groups_without_switching_documents() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    let from = s.rect_of(&format!("document-tab-{}", ids[0])).center();
+    let to = s.rect_of(&format!("document-tab-{}", ids[1])).center();
+    s.drag(from, to);
+    let group = s.app().document_tab_group(&ids[0]).expect("drop creates a group").to_string();
+    assert_eq!(s.app().document_tab_group(&ids[1]), Some(group.as_str()));
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, ids[2]);
+    let from = s.rect_of(&format!("document-tab-{}", ids[2])).center();
+    let to = s.rect_of(&format!("document-tab-{}", ids[0])).center();
+    s.drag(from, to);
+    assert_eq!(s.app().document_tab_group(&ids[2]), Some(group.as_str()));
+    assert_eq!(lib(&s).all_files().len(), 3);
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn dragging_tab_outside_the_strip_does_not_create_a_group() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    let from = s.rect_of(&format!("document-tab-{}", ids[0])).center();
+    s.drag(from, egui::pos2(900.0, 600.0));
+    assert!(ids.iter().all(|id| s.app().document_tab_group(id).is_none()));
+    assert_eq!(s.app().open_document_tab_ids(), ids);
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn dragging_out_of_group_ungroups_without_dragging_the_window() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    let from = s.rect_of(&format!("document-tab-{}", ids[0])).center();
+    let to = s.rect_of(&format!("document-tab-{}", ids[1])).center();
+    s.drag(from, to);
+    assert!(s.app().document_tab_group(&ids[0]).is_some());
+    assert!(!s.window_drag_requested, "tab drag must not request native window dragging");
+    let from = s.rect_of(&format!("document-tab-{}", ids[0])).center();
+    let to = s.rect_of("empty-tab-strip").center();
+    s.drag(from, to);
+    assert!(s.app().document_tab_group(&ids[0]).is_none());
+    assert!(s.app().document_tab_group(&ids[1]).is_some());
+    assert!(!s.window_drag_requested, "ungroup drag must not move the window");
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, ids[2]);
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn empty_title_bar_still_allows_window_dragging() {
+    let (mut s, _dir, _) = three_open_tabs();
+    let from = s.rect_of("empty-tab-strip").center();
+    s.drag(from, from + egui::vec2(40.0, 0.0));
+    assert!(s.window_drag_requested);
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn native_drag_permission_stays_with_the_initial_press_region() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    let tab = s.rect_of(&format!("document-tab-{}", ids[0])).center();
+    let empty = s.rect_of("empty-tab-strip").center();
+    s.mv(tab);
+    assert!(!s.app().desktop_tabs.native_drag_allowed);
+    s.button(true);
+    s.mv(tab + egui::vec2(15.0, 0.0));
+    s.mv(empty);
+    assert!(!s.app().desktop_tabs.native_drag_allowed, "crossing the empty strip cannot transfer a tab drag to AppKit");
+    s.button(false);
+    s.frame(vec![]);
+    s.mv(empty);
+    assert!(s.app().desktop_tabs.native_drag_allowed, "empty title-bar space can still move the window");
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn plus_picker_searches_and_opens_recent_files() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    let last = s.rect_of(&format!("document-tab-{}", ids[2]));
+    let plus = s.rect_of("tab-new-picker");
+    assert!(plus.left() >= last.right());
+    click_rect(&mut s, "tab-new-picker");
+    s.frame(vec![]);
+    s.frame(vec![]);
+    s.rect_of(&format!("tab-picker-file-{}", ids[0]));
+    click_rect(&mut s, "tab-picker-search");
+    s.type_text("second");
+    s.frame(vec![]);
+    click_rect(&mut s, &format!("tab-picker-file-{}", ids[1]));
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, ids[1]);
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn plus_new_file_creates_a_durable_draft_outside_user_projects() {
+    let (mut s, dir) = home_sim();
+    let projects_before = s.app().home.as_ref().unwrap().snap.projects.len();
+    click_rect(&mut s, "tab-new-picker");
+    s.frame(vec![]);
+    s.frame(vec![]);
+    click_rect(&mut s, "tab-picker-new");
+    let file = s.app().lib_file.as_ref().unwrap().clone();
+    assert_eq!(file.project_id, a11y_library::DRAFTS_ID);
+    assert!(lib(&s).file(&file.id).unwrap().folder.is_none());
+    s.shell.app.go_home();
+    s.frame(vec![]);
+    assert_eq!(s.app().home.as_ref().unwrap().snap.projects.len(), projects_before);
+    crate::home::apply(&mut s.shell.app, Act::Go(Section::Drafts));
+    s.frame(vec![]);
+    assert!(s.app().home.as_ref().unwrap().files().iter().any(|entry| entry.id == file.id));
+    let mut reopened = Sim::with(Options { home: true, library: Some(dir.0.clone()), ..Default::default() });
+    crate::home::apply(&mut reopened.shell.app, Act::Go(Section::Drafts));
+    assert!(reopened.app().home.as_ref().unwrap().files().iter().any(|entry| entry.id == file.id));
+    assert!(!reopened.app().home.as_ref().unwrap().snap.projects.iter().any(|project| project.id == a11y_library::DRAFTS_ID));
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn command_shift_t_reopens_closed_tabs_in_reverse_close_order() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    s.shell.app.view.zoom = 0.61;
+    tab_menu(&mut s, &ids[2], "Close tab");
+    tab_menu(&mut s, &ids[1], "Close tab");
+    s.mods = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    s.key(Key::T);
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, ids[1]);
+    s.key(Key::T);
+    s.mods = egui::Modifiers::NONE;
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, ids[2]);
+    assert_eq!(s.app().view.zoom, 0.61);
+}
+
+#[test]
+fn name_search_finds_projects_nested_folders_and_files_and_scopes_to_project() {
+    let (mut s, _dir) = home_sim();
+    let library = lib(&s);
+    let project = library.create_project("Launch website").unwrap();
+    let folder = library.create_folder(&project.id, None, "Launch assets").unwrap();
+    let child = library.create_folder(&project.id, Some(&folder.id), "Launch icons").unwrap();
+    let mut doc = Document::new("Launch layout");
+    doc.add_page("Page 1");
+    let file = library.create_file(&project.id, Some(&child.id), "Launch layout", &doc).unwrap();
+    s.shell.app.home.as_mut().unwrap().refresh(&library);
+    s.shell.app.home.as_mut().unwrap().search = "LAUNCH".into();
+    s.frame(vec![]);
+    s.frame(vec![]);
+    s.rect_of(&format!("search-project-{}", project.id));
+    s.rect_of(&format!("search-folder-{}", child.id));
+    click_rect(&mut s, &format!("search-folder-{}", child.id));
+    assert_eq!(s.app().home.as_ref().unwrap().section, Section::Project(project.id.clone(), Some(child.id)));
+    s.shell.app.home.as_mut().unwrap().search = "launch".into();
+    assert_eq!(s.app().home.as_ref().unwrap().files()[0].id, file.id);
+    s.shell.app.home.as_mut().unwrap().search = "Welcome".into();
+    assert!(s.app().home.as_ref().unwrap().files().is_empty(), "project search excludes other projects");
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn reopen_closed_tab_preserves_history_when_current_save_fails() {
+    let (mut s, _dir, ids) = three_open_tabs();
+    tab_menu(&mut s, &ids[2], "Close tab");
+    s.shell.app.open_library_file(&ids[1]);
+    s.shell.app.doc.name = "Keep unsaved changes".into();
+    let library = lib(&s);
+    let file = library.file(&ids[1]).unwrap();
+    let path = library.root().join("projects").join(&file.project).join("files").join(format!("{}.desigma", file.id));
+    let original = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    s.shell.app.reopen_closed_tab();
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, ids[1]);
+    assert_eq!(s.app().doc.name, "Keep unsaved changes");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, original).unwrap();
+    s.shell.app.reopen_closed_tab();
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, ids[2]);
+    assert_eq!(library.load_file(&ids[1]).unwrap().name, "Keep unsaved changes");
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn new_file_is_a_switchable_tab_and_keeps_background_edits_and_undo() {
+    let (mut s, _dir) = home_sim();
+    open(&mut s, "Welcome");
+    let id = s.app().lib_file.as_ref().unwrap().id.clone();
+    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    let original = s.app().doc.get(layer).unwrap().name.clone();
+    s.shell.app.rename(layer, "Edited before New file");
+    click_rect(&mut s, "tab-new-picker");
+    s.frame(vec![]);
+    s.frame(vec![]);
+    assert!(s.app().new_file_page_active());
+    assert!(s.app().title().starts_with("New file - "));
+    let tab = s.rect_of("new-file-tab");
+    assert!(s.rect_of("new-file-page").top() >= tab.bottom());
+    wait(&mut s, 4.0);
+    assert_eq!(lib(&s).load_file(&id).unwrap().get(layer).unwrap().name, "Edited before New file");
+    click_rect(&mut s, &format!("document-tab-{id}"));
+    assert!(!s.app().new_file_page_active());
+    assert!(s.shell.app.undo(), "switching to New file must not reload the editor or erase history");
+    assert_eq!(s.app().doc.get(layer).unwrap().name, original);
+    click_rect(&mut s, "new-file-tab");
+    assert!(s.app().new_file_page_active());
+}
+
+#[test]
+#[cfg(feature = "enhanced-desktop")]
+fn new_file_tab_closes_and_reopens_with_shortcut() {
+    let (mut s, _dir) = home_sim();
+    click_rect(&mut s, "tab-new-picker");
+    s.frame(vec![]);
+    s.frame(vec![]);
+    let tab = s.rect_of("new-file-tab");
+    s.click(egui::pos2(tab.right() - 12.0, tab.center().y));
+    assert!(!s.app().new_file_page_active());
+    s.mods = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    s.key(Key::T);
+    s.mods = egui::Modifiers::NONE;
+    assert!(s.app().new_file_page_active());
+}
+
+#[test]
+fn menu_preferences_survive_reopening_the_library() {
+    let (mut s, d) = home_sim();
+    let ctx = s.ctx.clone();
+    crate::panels::menus::run(&mut s.shell.app, &ctx, crate::panels::menus::Action::ToggleHoverHighlight);
+    crate::panels::menus::run(&mut s.shell.app, &ctx, crate::panels::menus::Action::ToggleSnapPixel);
+    let reopened = Sim::with(Options { home: true, library: Some(d.0.clone()), ..Default::default() });
+    assert!(reopened.app().ui.hide_hover_highlight);
+    assert!(reopened.app().ui.no_pixel_snap);
+}
+
+#[test]
+fn file_commands_duplicate_latest_edits_into_an_independent_file() {
+    let (mut s, _d) = home_sim();
+    let library = lib(&s);
+    let first = library.all_files()[0].clone();
+    s.shell.app.open_library_file(&first.id);
+    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    s.shell.app.rename(layer, "Latest edit");
+    let ctx = s.ctx.clone();
+    crate::panels::menus::run(&mut s.shell.app, &ctx, crate::panels::menus::Action::DuplicateFile);
+    let copy_id = s.app().lib_file.as_ref().unwrap().id.clone();
+    assert_ne!(copy_id, first.id);
+    assert_eq!(library.load_file(&first.id).unwrap().get(layer).unwrap().name, "Latest edit");
+    assert_eq!(library.load_file(&copy_id).unwrap().get(layer).unwrap().name, "Latest edit");
+    s.shell.app.rename(layer, "Copy-only edit");
+    s.shell.app.save_library_file().unwrap();
+    assert_eq!(library.load_file(&first.id).unwrap().get(layer).unwrap().name, "Latest edit");
+}
+
+#[test]
+fn file_commands_stop_duplication_and_move_if_saving_fails() {
+    let (mut s, _d) = home_sim();
+    let library = lib(&s);
+    let first = library.all_files()[0].clone();
+    s.shell.app.open_library_file(&first.id);
+    let path = library.root().join("projects").join(&first.project).join("files").join(format!("{}.desigma", first.id));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let count = library.all_files().len();
+    s.shell.app.duplicate_active_file();
+    s.shell.app.move_active_file();
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, first.id);
+    assert_eq!(library.all_files().len(), count);
+    assert!(s.app().dialog.is_none());
+    assert!(s.app().toast.as_ref().unwrap().error);
+}
+
+#[test]
+fn file_commands_move_to_folder_preserves_id_and_future_saves() {
+    let (mut s, _d) = home_sim();
+    let library = lib(&s);
+    let first = library.all_files()[0].clone();
+    let project = library.create_project("Destination").unwrap();
+    let folder = library.create_folder(&project.id, None, "Designs").unwrap();
+    s.shell.app.open_library_file(&first.id);
+    s.shell.app.move_active_file();
+    let dialog = s.shell.app.dialog.as_mut().unwrap();
+    dialog.picked = dialog.choices.iter().position(|c| c.project == project.id && c.folder.as_ref() == Some(&folder.id));
+    assert!(dialog.picked.is_some());
+    s.frame(vec![]);
+    click_rect(&mut s, "dialog-ok");
+    assert!(s.app().dialog.is_none());
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, first.id);
+    let moved = library.file(&first.id).unwrap();
+    assert_eq!(moved.project, project.id);
+    assert_eq!(moved.folder.as_deref(), Some(folder.id.as_str()));
+    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    s.shell.app.rename(layer, "After move");
+    s.shell.app.save_library_file().unwrap();
+    assert_eq!(library.load_file(&first.id).unwrap().get(layer).unwrap().name, "After move");
+}
+
+#[test]
+fn file_name_menu_renames_in_the_active_top_tab() {
+    let (mut s, _d) = home_sim();
+    open(&mut s, "Welcome");
+    let id = s.app().lib_file.as_ref().unwrap().id.clone();
+    click_rect(&mut s, "file-header");
+    s.frame(vec![]);
+    click_rect(&mut s, "menu-item-Rename file");
+    s.frame(vec![]);
+    assert!(s.app().dialog.is_none());
+    s.rect_of("tab-rename-input");
+    s.type_text("Renamed from file menu");
+    s.key(Key::Enter);
+    assert_eq!(lib(&s).file(&id).unwrap().name, "Renamed from file menu");
+}

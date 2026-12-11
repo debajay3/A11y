@@ -95,7 +95,7 @@ fn canvas_entries(app: &App) -> Vec<Entry> {
     let actions = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
     vec![
         leaf(MenuItem::new("Paste here").disabled(app.read_only()).sep(), Action::PasteHere),
-        leaf(MenuItem::new("Show / Hide sidebar").shortcut(sidebar), Action::ToggleSidebar),
+        leaf(MenuItem::new("Show / Hide UI").shortcut(sidebar), Action::ToggleEditorUi),
         leaf(MenuItem::new("Show / Hide comments").shortcut("Shift+C").checked(!app.comments.pins_hidden).sep(), Action::ToggleCommentPins),
         leaf(MenuItem::new("Actions…").shortcut(actions), Action::OpenPalette),
         leaf(MenuItem::new("Plugins"), Action::Plugins),

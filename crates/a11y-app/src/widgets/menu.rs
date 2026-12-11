@@ -1,6 +1,6 @@
 //! Popup menus (Figma UI3 style) with submenus and keyboard navigation, and dropdown fields.
 //!
-//! Geometry (all from the ui-spec `menus` block): 8px vertical panel padding, 24px rows,
+//! Geometry (all from the ui-spec `menus` block): 8px vertical panel padding, 28px rows,
 //! highlight pills inset 8px with radius 5, check column at x=12, icon box at x=32 (or x=12
 //! without a check column), labels at x=60 with icon / x=16 without, shortcuts right-aligned
 //! 16px from the edge, 24px chevrons 8px from the edge, 1px separators with 8px margins.
@@ -34,7 +34,8 @@ impl MenuItem {
         Self { label: label.into(), ..Default::default() }
     }
     pub fn shortcut(mut self, s: &str) -> Self {
-        self.shortcut = s.into();
+        self.shortcut =
+            if cfg!(target_os = "macos") { s.replace("Ctrl+", "⌘").replace("Shift+", "⇧").replace("Alt+", "⌥").replace("Del", "⌫") } else { s.into() };
         self
     }
     pub fn checked(mut self, c: bool) -> Self {
@@ -317,6 +318,7 @@ pub fn popup_tree(ctx: &egui::Context, id: Id, pos: Pos2, min_w: f32, items: &[M
                     Vec2::new(rect.width() - theme::MENU_PILL_INSET * 2.0, theme::MENU_ITEM_HEIGHT),
                 );
                 let resp = ui.interact(row, id.with(("row", k, i)), if it.disabled { Sense::hover() } else { Sense::click() });
+                crate::widgets::record(ui, &format!("menu-item-{}", it.label), row);
                 let lit = st.hl.get(k).copied().flatten() == Some(i) && !it.disabled;
                 if owner == Some(k) && ptr.is_some_and(|p| row.contains(p)) {
                     hover_hit = Some((k, i));
@@ -340,12 +342,18 @@ pub fn popup_tree(ctx: &egui::Context, id: Id, pos: Pos2, min_w: f32, items: &[M
                         p.image(texture.id(), avatar, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                     } else {
                         p.circle_filled(center, avatar.width() / 2.0, badge.fill);
-                        p.text(center, Align2::CENTER_CENTER, &badge.initial, egui::FontId::proportional(11.0), Color32::WHITE);
+                        p.with_clip_rect(row).text(center, Align2::CENTER_CENTER, &badge.initial, egui::FontId::proportional(11.0), Color32::WHITE);
                     }
                 } else if let Some(ic) = it.icon {
                     icons::paint(&p, ic, center, theme::MENU_ICON_SIZE, col);
                 }
-                p.text(Pos2::new(rect.left() + label_x(it, lay.has_check), cy), Align2::LEFT_CENTER, crate::i18n::tr(&it.label), font.clone(), col);
+                p.with_clip_rect(row).text(
+                    Pos2::new(rect.left() + label_x(it, lay.has_check), cy),
+                    Align2::LEFT_CENTER,
+                    crate::i18n::tr(&it.label),
+                    font.clone(),
+                    col,
+                );
                 if it.has_sub() {
                     let c = if it.disabled {
                         theme::TEXT_DISABLED
@@ -369,7 +377,7 @@ pub fn popup_tree(ctx: &egui::Context, id: Id, pos: Pos2, min_w: f32, items: &[M
                     } else {
                         theme::TEXT_SECONDARY
                     };
-                    p.text(Pos2::new(rect.right() - theme::MENU_SHORTCUT_PAD, cy), Align2::RIGHT_CENTER, &it.shortcut, font.clone(), c);
+                    p.with_clip_rect(row).text(Pos2::new(rect.right() - theme::MENU_SHORTCUT_PAD, cy), Align2::RIGHT_CENTER, &it.shortcut, font.clone(), c);
                 }
                 if it.separator_after {
                     hline(&p, rect.left(), rect.right(), row.bottom() + theme::MENU_SEP_MARGIN, theme::BORDER_MENU);

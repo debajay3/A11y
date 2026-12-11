@@ -17,6 +17,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Name of the project created on first launch.
+/// Reserved internal storage container for workspace-level drafts.
+pub const DRAFTS_ID: &str = "a11y-drafts";
+
 pub const SEED_PROJECT: &str = "Getting started";
 const SEED_MARKER: &str = ".seeded";
 const MANIFEST: &str = "project.json";
@@ -250,6 +253,21 @@ impl Library {
 
     pub fn project(&self, id: &str) -> Result<Project> {
         Ok(self.load_manifest(id)?.project)
+    }
+
+    /// Drafts use the same durable file format, but are not a user project.
+    pub fn ensure_drafts(&self) -> Result<()> {
+        let _guard = write_lock();
+        let path = self.project_dir(DRAFTS_ID).join(MANIFEST);
+        if path.exists() {
+            self.load_manifest(DRAFTS_ID)?;
+            return Ok(());
+        }
+        let now = now_ms();
+        self.save_manifest(&Manifest {
+            project: Project { id: DRAFTS_ID.into(), name: "Drafts".into(), folders: vec![], created: now, modified: now },
+            files: vec![],
+        })
     }
 
     pub fn create_project(&self, name: &str) -> Result<Project> {

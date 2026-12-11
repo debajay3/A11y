@@ -28,6 +28,10 @@ pub struct LayersState {
     pub expanded: HashSet<NodeId>,
     pub scroll: f32,
     pub page_scroll: f32,
+    pub pages_collapsed: bool,
+    pub layers_collapsed: bool,
+    pub page_search_open: bool,
+    pub page_query: String,
     pub renaming: Option<NodeId>,
     pub renaming_page: Option<NodeId>,
     /// Right-clicked page and where its context menu opens.

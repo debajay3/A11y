@@ -30,6 +30,10 @@ pub const BG_SELECTED_HOVER: Color32 = rgb(0x4A5878);
 pub const BG_SELECTED_SECONDARY: Color32 = rgb(0x32394D);
 pub const BG_BRAND: Color32 = rgb(0x0C8CE9);
 pub const BG_BRAND_HOVER: Color32 = rgb(0x0A6DC2);
+// Muted primary-blue group band and inset tab surfaces.
+pub const TAB_GROUP_BG: Color32 = rgb(0x183D59);
+pub const TAB_GROUP_TAB: Color32 = rgb(0x244D6C);
+pub const TAB_GROUP_TAB_HOVER: Color32 = rgb(0x2D6086);
 pub const BG_BRAND_PRESSED: Color32 = rgb(0x105CAD);
 pub const BG_TOOLBAR: Color32 = rgb(0x2C2C2C);
 pub const BG_TOOLBAR_HOVER: Color32 = rgb(0x111111);
@@ -126,9 +130,9 @@ pub fn font_small_strong() -> FontId {
 pub fn font_body() -> FontId {
     FontId::new(FONT_SIZE_BODY, FontFamily::Proportional)
 }
-/// Menu rows: Inter at the medium instance.
+/// Menu rows use the approved 13-point proportional editor typeface.
 pub fn font_menu() -> FontId {
-    FontId::new(FONT_SIZE_BODY, FontFamily::Name(FAMILY_MEDIUM.into()))
+    FontId::new(13.0, FontFamily::Proportional)
 }
 pub fn font_body_semibold() -> FontId {
     FontId::new(FONT_SIZE_BODY, FontFamily::Name(FAMILY_SEMIBOLD.into()))
@@ -192,7 +196,7 @@ pub const PANEL_TITLE_ROW_HEIGHT: f32 = 40.0;
 pub const PANEL_ACTION_BUTTON: f32 = 24.0;
 pub const PANEL_ACTION_RIGHT_PAD: f32 = 8.0;
 pub const PANEL_PADDING_X: f32 = 16.0;
-pub const PAGE_ROW_HEIGHT: f32 = 24.0;
+pub const PAGE_ROW_HEIGHT: f32 = LAYER_ROW_HEIGHT;
 pub const PAGE_ROW_INSET: f32 = 8.0;
 pub const PAGE_ROW_TEXT_PAD: f32 = 8.0;
 pub const PAGES_MAX_VISIBLE_ROWS: usize = 5;
@@ -316,7 +320,7 @@ pub const TOOLBAR_DIVIDER_GAP_BEFORE: f32 = 13.0;
 pub const TOOLBAR_DIVIDER_GAP_AFTER: f32 = 8.0;
 
 pub const MENU_WIDTH: f32 = 200.0;
-pub const MENU_ITEM_HEIGHT: f32 = 24.0;
+pub const MENU_ITEM_HEIGHT: f32 = 28.0;
 /// Vertical padding above the first and below the last row.
 pub const MENU_PADDING: f32 = 8.0;
 pub const MENU_RADIUS: u8 = 13;

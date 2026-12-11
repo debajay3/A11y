@@ -16,6 +16,9 @@ use egui::{Align2, Context, Id, Key, Modifiers, Pos2, Rect, Sense, Vec2};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     New,
+    RenameFile,
+    DuplicateFile,
+    MoveFile,
     /// File -> New board.
     NewBoard,
     NewDeck,
@@ -28,6 +31,7 @@ pub enum Action {
     Undo,
     Redo,
     SelectAll,
+    DeselectAll,
     SelectInverse,
     SelectChildren,
     SelectParent,
@@ -54,11 +58,13 @@ pub enum Action {
     BringToFront,
     SendToBack,
     ToggleSidebar,
+    ToggleEditorUi,
     CreateComponent,
     Detach,
     CombineVariants,
     GoToMain,
     ResetInstance,
+    Cut,
     Copy,
     Paste,
     PasteHere,
@@ -82,7 +88,11 @@ pub enum Action {
     TextBulletList,
     TextNumberedList,
     Align(Align),
-    Distribute,
+    DistributeAxis(bool),
+    RotateQuarter(bool),
+    Libraries,
+    ToggleHoverHighlight,
+    TextStrikethrough,
     Flatten,
     /// Ctrl+Alt+O: turn the stroke into filled geometry.
     OutlineStroke,
@@ -140,8 +150,74 @@ pub enum Action {
     Tool(Tool),
 }
 
+impl Action {
+    fn modifies_document(self) -> bool {
+        matches!(
+            self,
+            Self::Undo
+                | Self::Redo
+                | Self::Cut
+                | Self::Paste
+                | Self::PasteHere
+                | Self::Delete
+                | Self::Duplicate
+                | Self::Group
+                | Self::Ungroup
+                | Self::FrameSelection
+                | Self::AutoLayout
+                | Self::CreateComponent
+                | Self::Detach
+                | Self::CombineVariants
+                | Self::ResetInstance
+                | Self::MoveToPage(_)
+                | Self::ShowHide
+                | Self::LockUnlock
+                | Self::Flip(_)
+                | Self::UseAsMask
+                | Self::BringForward
+                | Self::SendBackward
+                | Self::BringToFront
+                | Self::SendToBack
+                | Self::TextBold
+                | Self::TextItalic
+                | Self::TextUnderline
+                | Self::TextStrikethrough
+                | Self::TextSizeUp
+                | Self::TextSizeDown
+                | Self::TextBulletList
+                | Self::TextNumberedList
+                | Self::Align(_)
+                | Self::DistributeAxis(_)
+                | Self::RotateQuarter(_)
+                | Self::Flatten
+                | Self::OutlineStroke
+                | Self::Boolean(_)
+                | Self::EditVertices
+                | Self::VectorJoin
+                | Self::VectorSplit
+                | Self::VectorSimplify
+                | Self::AiGenerate
+                | Self::AiEdit
+                | Self::MarkReadyForDev
+                | Self::MarkCompleted
+                | Self::ClearDevStatus
+        ) || matches!(self, Self::Tool(t) if !matches!(t, Tool::Move | Tool::Hand | Tool::Comment))
+    }
+}
+
 pub fn run(app: &mut App, ctx: &Context, a: Action) {
+    if app.read_only() && a.modifies_document() {
+        app.show_toast("This file is read-only", false);
+        return;
+    }
     match a {
+        Action::RenameFile => {
+            if app.lib_file.is_some() && !app.collab.active() && !app.read_only() {
+                app.rename_active_document_tab();
+            }
+        }
+        Action::DuplicateFile => app.duplicate_active_file(),
+        Action::MoveFile => app.move_active_file(),
         Action::New => app.new_file_here(),
         Action::NewBoard => app.new_board_here(),
         Action::NewDeck => app.new_deck_here(),
@@ -158,6 +234,7 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
             app.redo();
         }
         Action::SelectAll => app.select_all_layers(),
+        Action::DeselectAll => app.selection.clear(),
         Action::SelectInverse => app.select_inverse(),
         Action::SelectChildren => app.select_children(),
         Action::SelectParent => app.select_parent(),
@@ -180,6 +257,7 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
         Action::SendBackward => app.reorder(false, false),
         Action::BringToFront => app.reorder(true, true),
         Action::SendToBack => app.reorder(false, true),
+        Action::ToggleEditorUi => app.ui.hide_editor_ui = !app.ui.hide_editor_ui,
         Action::ToggleSidebar => app.ui.left_collapsed = !app.ui.left_collapsed,
         Action::CreateComponent => app.create_component(),
         Action::Detach => app.detach_selection(),
@@ -190,6 +268,11 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
             }
         }
         Action::ResetInstance => app.reset_selection(),
+        Action::Cut => {
+            if let Some(text) = app.cut_selection() {
+                ctx.copy_text(text);
+            }
+        }
         Action::Copy => {
             if let Some(s) = app.copy_selection() {
                 ctx.copy_text(s);
@@ -229,7 +312,10 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
         Action::TogglePixelGrid => app.ui.pixel_grid = !app.ui.pixel_grid,
         Action::ToggleRulers => app.ui.rulers = !app.ui.rulers,
         Action::ToggleLayoutGrids => app.ui.hide_layout_grids = !app.ui.hide_layout_grids,
-        Action::ToggleSnapPixel => app.ui.no_pixel_snap = !app.ui.no_pixel_snap,
+        Action::ToggleSnapPixel => {
+            app.ui.no_pixel_snap = !app.ui.no_pixel_snap;
+            save_view_preference(app, "no_pixel_snap", app.ui.no_pixel_snap);
+        }
         Action::TextBold => text_command(app, TextCmd::Bold),
         Action::TextItalic => text_command(app, TextCmd::Italic),
         Action::TextUnderline => text_command(app, TextCmd::Underline),
@@ -237,10 +323,17 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
         Action::TextSizeDown => text_command(app, TextCmd::SizeDown),
         Action::TextBulletList => text_command(app, TextCmd::List(ListKind::Bullet)),
         Action::TextNumberedList => text_command(app, TextCmd::List(ListKind::Numbered)),
-        Action::Align(a) => app.align(a),
-        Action::Distribute => {
-            app.distribute_selection();
+        Action::Libraries => app.open_libraries(),
+        Action::ToggleHoverHighlight => {
+            app.ui.hide_hover_highlight = !app.ui.hide_hover_highlight;
+            save_view_preference(app, "hide_hover_highlight", app.ui.hide_hover_highlight);
         }
+        Action::TextStrikethrough => text_command(app, TextCmd::Strikethrough),
+        Action::DistributeAxis(horizontal) => {
+            app.distribute_on_axis(Some(horizontal));
+        }
+        Action::RotateQuarter(clockwise) => app.rotate_selection(if clockwise { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 }),
+        Action::Align(a) => app.align(a),
         Action::Flatten => app.flatten_selection(),
         Action::OutlineStroke => app.outline_stroke_selection(),
         Action::Boolean(op) => app.boolean_selection(op),
@@ -305,6 +398,14 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
         Action::Tool(t) => pick_tool(app, t),
     }
     ctx.request_repaint();
+}
+
+fn save_view_preference(app: &mut App, key: &str, value: bool) {
+    if let Some(lib) = &app.lib {
+        if let Err(error) = crate::comments::settings::save_flag(lib.root(), key, value) {
+            app.show_toast(error, true);
+        }
+    }
 }
 
 /// Selects `t` and remembers it as its toolbar group's current pick.
@@ -391,11 +492,6 @@ fn find_path(nodes: &[Node], labels: &[&str]) -> Vec<usize> {
     out
 }
 
-/// A disabled placeholder (a Figma feature we do not implement) that keeps the menu's geometry.
-fn stub_sub(label: &str) -> Node {
-    submenu(label, vec![leaf("Not available", "", Action::About).off(true)]).off(true)
-}
-
 /// "Select all with same ..." entries (the Edit menu's submenu; the palette lists them flat).
 fn same_nodes(enabled: bool) -> Vec<Node> {
     [
@@ -413,7 +509,7 @@ fn same_nodes(enabled: bool) -> Vec<Node> {
 /// The logo menu: sections separated by lines, every submenu wired to real commands.
 fn main_nodes(app: &App) -> Vec<Node> {
     let has_sel = !app.selection.is_empty();
-    let has_text = app.selection.iter().any(|id| app.doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Text(_))));
+    let has_text = app.selection.iter().any(|id| app.doc.get(*id).is_some_and(|n| n.kind.any_text().is_some()));
     let has_inst = !app.selected_instances().is_empty();
     let multi = app.selection.len() > 1;
     let mut file = vec![
@@ -434,14 +530,23 @@ fn main_nodes(app: &App) -> Vec<Node> {
         file.push(leaf("Export current slide as PDF…", "", Action::ExportSlidePdf).off(app.deck_pdf_slides(false).is_err()));
         file.push(leaf("Export all slides as PDF…", "", Action::ExportDeckPdf).off(app.deck_pdf_slides(true).is_err()));
     }
+    let editable = !app.read_only();
+    let file_editable = app.lib_file.is_some() && !app.read_only() && !app.collab.active();
+    file.extend([
+        leaf("Rename file", "", Action::RenameFile).off(!file_editable),
+        leaf("Duplicate file", "", Action::DuplicateFile).off(!file_editable),
+        leaf("Move file…", "", Action::MoveFile).off(!file_editable),
+    ]);
     let edit = vec![
-        leaf("Undo", "Ctrl+Z", Action::Undo).off(!app.hist.can_undo()),
-        leaf("Redo", "Ctrl+Shift+Z", Action::Redo).off(!app.hist.can_redo()).sep(),
+        leaf("Undo", "Ctrl+Z", Action::Undo).off(!editable || !app.hist.can_undo()),
+        leaf("Redo", "Ctrl+Shift+Z", Action::Redo).off(!editable || !app.hist.can_redo()).sep(),
+        leaf("Cut", "Ctrl+X", Action::Cut).off(!editable || !has_sel),
         leaf("Copy", "Ctrl+C", Action::Copy).off(!has_sel),
-        leaf("Paste", "Ctrl+V", Action::Paste).off(app.clip.is_none()),
-        leaf("Duplicate", "Ctrl+D", Action::Duplicate).off(!has_sel),
-        leaf("Delete", "Del", Action::Delete).off(!has_sel).sep(),
+        leaf("Paste", "Ctrl+V", Action::Paste).off(!editable || (!cfg!(feature = "enhanced-desktop") && app.clip.is_none())),
+        leaf("Duplicate", "Ctrl+D", Action::Duplicate).off(!editable || !has_sel),
+        leaf("Delete", "Del", Action::Delete).off(!editable || !has_sel).sep(),
         leaf("Select all", "Ctrl+A", Action::SelectAll),
+        leaf("Deselect all", "", Action::DeselectAll).off(!has_sel),
         leaf("Select inverse", "Ctrl+Shift+A", Action::SelectInverse),
         leaf("Select children", "Enter", Action::SelectChildren).off(!has_sel),
         leaf("Select parent", "Shift+Enter", Action::SelectParent).off(!has_sel),
@@ -454,20 +559,31 @@ fn main_nodes(app: &App) -> Vec<Node> {
         leaf("Zoom out", "Ctrl+-", Action::ZoomOut),
         leaf("Zoom to fit", "Shift+1", Action::FitAll),
         leaf("Zoom to selection", "Shift+2", Action::FitSelection).off(!has_sel),
-        leaf("Zoom to 100%", "Shift+0", Action::Zoom100).sep(),
+        leaf("Zoom to 50%", "", Action::ZoomTo(0.5)),
+        leaf("Zoom to 100%", "Shift+0", Action::Zoom100),
+        leaf("Zoom to 200%", "", Action::ZoomTo(2.0)).sep(),
         leaf("Pixel grid", "Shift+'", Action::TogglePixelGrid).on(app.ui.pixel_grid),
         leaf("Snap to pixel grid", "Ctrl+Shift+'", Action::ToggleSnapPixel).on(!app.ui.no_pixel_snap),
         leaf("Layout guides", "Ctrl+Shift+4", Action::ToggleLayoutGrids).on(!app.ui.hide_layout_grids),
         leaf("Rulers", "Shift+R", Action::ToggleRulers).on(app.ui.rulers),
-        leaf("Show/Hide UI", "Ctrl+\\", Action::ToggleSidebar).on(!app.ui.left_collapsed),
+        leaf("Show sidebar", "", Action::ToggleSidebar).on(!app.ui.left_collapsed),
+        leaf("Show UI", "Ctrl+\\", Action::ToggleEditorUi).on(!app.ui.hide_editor_ui),
     ];
     let object = vec![
         leaf("Group selection", "Ctrl+G", Action::Group).off(!has_sel),
-        leaf("Ungroup", "Ctrl+Shift+G", Action::Ungroup).off(!has_sel),
+        leaf("Ungroup", "Ctrl+Shift+G", Action::Ungroup).off(
+            !app.selection.iter().any(|id| app.doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Group | NodeKind::Frame(_)) && !n.children.is_empty())),
+        ),
         leaf("Frame selection", "Ctrl+Alt+G", Action::FrameSelection).off(!has_sel),
         leaf("Add auto layout", "Shift+A", Action::AutoLayout).off(!has_sel).sep(),
         leaf("Create component", "Ctrl+Alt+K", Action::CreateComponent).off(!has_sel),
-        leaf("Detach instance", "Ctrl+Alt+B", Action::Detach).off(!has_inst).sep(),
+        leaf("Combine as variants", "Ctrl+Shift+K", Action::CombineVariants).off(!multi),
+        leaf("Detach instance", "Ctrl+Alt+B", Action::Detach).off(!has_inst),
+        leaf("Go to main component", "", Action::GoToMain).off(!has_inst),
+        leaf("Reset instance changes", "", Action::ResetInstance).off(!has_inst).sep(),
+        leaf("Use as mask", "", Action::UseAsMask).off(!has_sel),
+        leaf("Show / hide selection", "", Action::ShowHide).off(!has_sel),
+        leaf("Lock / unlock selection", "", Action::LockUnlock).off(!has_sel).sep(),
         leaf("Bring to front", "Ctrl+Shift+]", Action::BringToFront).off(!has_sel),
         leaf("Bring forward", "Ctrl+]", Action::BringForward).off(!has_sel),
         leaf("Send backward", "Ctrl+[", Action::SendBackward).off(!has_sel),
@@ -478,13 +594,14 @@ fn main_nodes(app: &App) -> Vec<Node> {
     let text = vec![
         leaf("Bold", "Ctrl+B", Action::TextBold).off(!has_text),
         leaf("Italic", "Ctrl+I", Action::TextItalic).off(!has_text),
-        leaf("Underline", "Ctrl+U", Action::TextUnderline).off(!has_text).sep(),
+        leaf("Underline", "Ctrl+U", Action::TextUnderline).off(!has_text),
+        leaf("Strikethrough", "", Action::TextStrikethrough).off(!has_text).sep(),
         leaf("Increase font size", "Ctrl+Shift+>", Action::TextSizeUp).off(!has_text),
         leaf("Decrease font size", "Ctrl+Shift+<", Action::TextSizeDown).off(!has_text).sep(),
         leaf("Bulleted list", "Ctrl+Shift+8", Action::TextBulletList).off(!has_text),
         leaf("Numbered list", "Ctrl+Shift+7", Action::TextNumberedList).off(!has_text),
     ];
-    let arrange = vec![submenu(
+    let mut arrange = vec![submenu(
         "Align and distribute",
         vec![
             leaf("Align left", "Alt+A", Action::Align(Align::Left)).off(!has_sel),
@@ -493,9 +610,16 @@ fn main_nodes(app: &App) -> Vec<Node> {
             leaf("Align top", "Alt+W", Action::Align(Align::Top)).off(!has_sel),
             leaf("Align vertical centers", "Alt+V", Action::Align(Align::VCenter)).off(!has_sel),
             leaf("Align bottom", "Alt+S", Action::Align(Align::Bottom)).off(!has_sel).sep(),
-            leaf("Distribute spacing", "", Action::Distribute).off(!multi),
+            leaf("Distribute horizontally", "", Action::DistributeAxis(true)).off(app.top_selection().len() < 3),
+            leaf("Distribute vertically", "", Action::DistributeAxis(false)).off(app.top_selection().len() < 3),
         ],
     )];
+    arrange.extend([
+        leaf("Flip horizontal", "", Action::Flip(true)).off(!has_sel),
+        leaf("Flip vertical", "", Action::Flip(false)).off(!has_sel).sep(),
+        leaf("Rotate 90° clockwise", "", Action::RotateQuarter(true)).off(!has_sel),
+        leaf("Rotate 90° counterclockwise", "", Action::RotateQuarter(false)).off(!has_sel),
+    ]);
     let editing = app.canvas.vedit.is_some();
     let has_vec = app.selection.iter().any(|id| crate::canvas::vector::is_vector(app, *id));
     let vector = vec![
@@ -524,7 +648,7 @@ fn main_nodes(app: &App) -> Vec<Node> {
         leaf("Check for updates…", "", Action::CheckForUpdates),
         leaf("Source on GitHub", "", Action::OpenGithub),
     ];
-    vec![
+    let mut nodes = vec![
         leaf("Back to files", "", Action::BackToFiles).sep(),
         leaf("Actions…", "Ctrl+K", Action::OpenPalette).icon(Icon::Search).sep(),
         submenu("File", file),
@@ -535,11 +659,22 @@ fn main_nodes(app: &App) -> Vec<Node> {
         submenu("Arrange", arrange),
         submenu("Vector", vector).sep(),
         leaf("Plugins", "", Action::Plugins),
-        stub_sub("Widgets"),
+        submenu("Widgets", {
+            let mut items: Vec<_> = [Tool::Sticky, Tool::Table, Tool::Code, Tool::BoardShape, Tool::Connector, Tool::Stamp]
+                .into_iter()
+                .map(|t| leaf(t.label(), "", Action::Tool(t)).off(!app.is_board()))
+                .collect();
+            if !app.is_board() {
+                items.insert(0, leaf("New board for widgets…", "", Action::NewBoard).sep());
+            }
+            items
+        }),
         submenu(
             "Preferences",
             vec![
                 leaf("Your name…", "", Action::YourName),
+                leaf("Highlight layers on hover", "", Action::ToggleHoverHighlight).on(!app.ui.hide_hover_highlight),
+                leaf("Snap to pixel grid", "Ctrl+Shift+'", Action::ToggleSnapPixel).on(!app.ui.no_pixel_snap),
                 leaf("Use GPU rendering", "", Action::ToggleGpu).on(app.canvas.gpu.active()).off(!app.canvas.gpu.available),
                 // builds from source never check, so the toggle is off and greyed there
                 leaf("Check for updates automatically", "", Action::ToggleUpdateCheck)
@@ -554,9 +689,19 @@ fn main_nodes(app: &App) -> Vec<Node> {
                 ),
             ],
         ),
-        leaf("Libraries", "", Action::About).off(true).sep(),
+        leaf("Libraries…", "", Action::Libraries).sep(),
         submenu("Help", help),
-    ]
+    ];
+    fn permissions(nodes: &mut [Node], read_only: bool) {
+        for node in nodes {
+            if node.act.is_some_and(|a| read_only && a.modifies_document()) {
+                node.item.disabled = true;
+            }
+            permissions(&mut node.kids, read_only);
+        }
+    }
+    permissions(&mut nodes, app.read_only());
+    nodes
 }
 
 fn tool_nodes(app: &App, g: usize) -> Vec<Node> {
@@ -604,6 +749,21 @@ pub fn preset_menu(ctx: &Context, app: &mut App, spec: &str, screen: Rect) -> bo
         _ => return false,
     }
     true
+}
+
+fn file_name_items(app: &App) -> Vec<(MenuItem, Option<Action>)> {
+    let editable = app.lib_file.is_some() && !app.read_only() && !app.collab.active();
+    vec![
+        (MenuItem::new("Rename file").disabled(!editable), Some(Action::RenameFile)),
+        (MenuItem::new("Duplicate file").disabled(!editable), Some(Action::DuplicateFile)),
+        (MenuItem::new("Move file…").disabled(!editable).sep(), Some(Action::MoveFile)),
+        (MenuItem::new("Show version history").checked(app.history.open), Some(Action::ToggleVersionHistory)),
+        (MenuItem::new("Save to version history…").disabled(!app.has_history()).sep(), Some(Action::SaveVersion)),
+        (MenuItem::new("Save local copy…"), Some(Action::SaveAs)),
+        (MenuItem::new("Export selection as PNG…").disabled(app.selection.is_empty()), Some(Action::Export)),
+        (MenuItem::new("Manage / publish libraries…").sep(), Some(Action::Libraries)),
+        (MenuItem::new("Share…").disabled(app.collab.is_guest()), Some(Action::Share)),
+    ]
 }
 
 fn file_items(app: &App) -> Vec<(MenuItem, Option<Action>)> {
@@ -690,9 +850,17 @@ pub fn show(app: &mut App, ctx: &Context) {
         other => {
             let entries = match other {
                 MenuKind::Zoom => zoom_items(),
+                MenuKind::FileName => file_name_items(app),
                 _ => file_items(app),
             };
-            let items: Vec<MenuItem> = entries.iter().map(|e| e.0.clone()).collect();
+            let items: Vec<MenuItem> = entries
+                .iter()
+                .map(|(item, action)| {
+                    let mut item = item.clone();
+                    item.disabled |= app.read_only() && action.is_some_and(Action::modifies_document);
+                    item
+                })
+                .collect();
             let a = anchor.unwrap_or(Rect::NOTHING);
             let pos = match other {
                 MenuKind::FileMenu => a.right_top() + Vec2::new(4.0, 0.0),

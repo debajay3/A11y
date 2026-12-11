@@ -345,7 +345,7 @@ fn edit_menu_and_context_menu_list_the_selection_commands() {
         let cmds = crate::panels::menus::palette_entries(s.app(), q);
         assert!(!cmds.is_empty(), "{q} is in the palette");
         if !shortcut.is_empty() {
-            assert!(cmds.iter().any(|(_, sc)| sc == shortcut), "{q}: {cmds:?}");
+            assert!(cmds.iter().any(|(_, sc)| sc == &crate::widgets::menu::MenuItem::new("").shortcut(shortcut).shortcut), "{q}: {cmds:?}");
         }
     }
     s.key(Key::Escape);

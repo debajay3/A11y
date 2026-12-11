@@ -73,6 +73,10 @@ impl App {
 
     /// Spaces three or more selected layers evenly along their dominant axis.
     pub fn distribute_selection(&mut self) -> bool {
+        self.distribute_on_axis(None)
+    }
+
+    pub fn distribute_on_axis(&mut self, horizontal: Option<bool>) -> bool {
         let tops = self.top_selection();
         if tops.len() < 3 {
             self.show_toast("Select three or more layers to distribute", false);
@@ -80,7 +84,7 @@ impl App {
         }
         let mut items: Vec<(NodeId, Rect)> = tops.iter().map(|i| (*i, world_aabb(&self.doc, *i))).collect();
         let bb = union_all(items.iter().map(|i| i.1)).unwrap_or_default();
-        let horizontal = bb.w >= bb.h;
+        let horizontal = horizontal.unwrap_or(bb.w >= bb.h);
         #[allow(clippy::type_complexity)] // pair of fn-pointer axis accessors
         let (start, len): (fn(&Rect) -> f32, fn(&Rect) -> f32) = if horizontal { (|r| r.x, |r| r.w) } else { (|r| r.y, |r| r.h) };
         items.sort_by(|a, b| start(&a.1).partial_cmp(&start(&b.1)).unwrap_or(std::cmp::Ordering::Equal));
@@ -344,6 +348,9 @@ impl App {
     }
 
     pub fn cut_selection(&mut self) -> Option<String> {
+        if self.read_only() {
+            return None;
+        }
         self.copy_selection()?;
         let clip = self.clip.as_mut()?;
         clip.cut = true;
@@ -765,10 +772,13 @@ impl App {
 
     /// Appends a new empty page (undoable) and switches to it.
     pub fn add_page(&mut self) -> Option<NodeId> {
+        if self.read_only() {
+            return None;
+        }
         crate::decks::ui::flush_notes(self);
         let id = self.doc.alloc_id();
         let mut page = Node::new(id, NodeKind::Page { background: Color::from_hex(&format!("{:06X}", theme::DEFAULT_PAGE_BG)).unwrap_or(Color::WHITE) });
-        page.name = format!("Page {}", self.doc.pages.len() + 1);
+        page.name = self.unique_page_name(&format!("Page {}", self.doc.pages.len() + 1));
         let index = self.doc.pages.len();
         let mut tx = Tx::new();
         tx.cmd(&mut self.doc, Command::InsertPage { index, nodes: vec![page] }).ok()?;
@@ -779,6 +789,9 @@ impl App {
 
     /// Duplicates a page with all its layers right after it; returns the copy.
     pub fn duplicate_page(&mut self, id: NodeId) -> Option<NodeId> {
+        if self.read_only() {
+            return None;
+        }
         let index = self.doc.pages.iter().position(|p| *p == id)? + 1;
         crate::decks::ui::flush_notes(self);
         let mut nodes = clipboard::clone_subtree(&mut self.doc, id);
@@ -794,7 +807,7 @@ impl App {
 
     /// Deletes a page; the last remaining page can never be deleted.
     pub fn delete_page(&mut self, id: NodeId) -> bool {
-        if self.doc.pages.len() <= 1 || !self.doc.pages.contains(&id) {
+        if self.read_only() || self.doc.pages.len() <= 1 || !self.doc.pages.contains(&id) {
             return false;
         }
         crate::decks::ui::flush_notes(self);
@@ -813,6 +826,9 @@ impl App {
 
     /// Moves a page to `index` (position after removal) in the page list.
     pub fn move_page(&mut self, id: NodeId, index: usize) {
+        if self.read_only() {
+            return;
+        }
         let Some(from) = self.doc.pages.iter().position(|p| *p == id) else { return };
         let index = index.min(self.doc.pages.len().saturating_sub(1));
         if from == index {

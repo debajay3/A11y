@@ -29,6 +29,7 @@ pub const GITHUB_URL: &str = "https://github.com/debajay3/A11y";
 pub enum Section {
     Shared,
     Recents,
+    Drafts,
     Projects,
     Starred,
     /// A project, optionally narrowed to one folder.
@@ -85,6 +86,9 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn project_name(&self, id: &str) -> &str {
+        if id == a11y_library::DRAFTS_ID {
+            return "Drafts";
+        }
         self.projects.iter().find(|p| p.id == id).map(|p| p.name.as_str()).unwrap_or("")
     }
 }
@@ -150,8 +154,9 @@ impl Home {
     }
 
     pub fn refresh(&mut self, lib: &Library) {
-        let projects = lib.list_projects();
+        let mut projects = lib.list_projects();
         let files = projects.iter().flat_map(|p| lib.files_in(&p.id, None).unwrap_or_default()).collect();
+        projects.retain(|project| project.id != a11y_library::DRAFTS_ID);
         self.snap = Snapshot { projects, files, trash: lib.list_trash() };
         self.dirty = false;
         let exists = |section: &Section| match section {
@@ -177,10 +182,23 @@ impl Home {
     pub fn files(&self) -> Vec<FileEntry> {
         let q = self.search.trim().to_lowercase();
         let mut v: Vec<FileEntry> = if !q.is_empty() {
-            self.snap.files.iter().filter(|f| f.name.to_lowercase().contains(&q)).cloned().collect()
+            self.snap
+                .files
+                .iter()
+                .filter(|f| {
+                    f.name.to_lowercase().contains(&q)
+                        && match &self.section {
+                            Section::Project(project, _) => &f.project == project,
+                            Section::Drafts => f.project == a11y_library::DRAFTS_ID,
+                            _ => true,
+                        }
+                })
+                .cloned()
+                .collect()
         } else {
             match &self.section {
                 Section::Recents => self.snap.files.clone(),
+                Section::Drafts => self.snap.files.iter().filter(|file| file.project == a11y_library::DRAFTS_ID).cloned().collect(),
                 Section::Starred => self.snap.files.iter().filter(|f| f.starred).cloned().collect(),
                 Section::Project(p, folder) => self.snap.files.iter().filter(|f| &f.project == p && &f.folder == folder).cloned().collect(),
                 Section::Trash | Section::Shared | Section::Projects => vec![],
@@ -217,6 +235,7 @@ impl Home {
         }
         match &self.section {
             Section::Recents => "Recents".into(),
+            Section::Drafts => "Drafts".into(),
             Section::Projects => "Projects".into(),
             Section::Starred => "Starred".into(),
             Section::Trash => "Trash".into(),
@@ -443,6 +462,7 @@ pub fn apply(app: &mut App, act: Act) {
                 Err(e) => app.show_toast(format!("Cannot open a new window: {e}"), true),
             }
         }
+        Act::NewFile if app.home.as_ref().is_some_and(|home| home.section == Section::Drafts) => app.new_draft_file(),
         Act::NewFile => {
             let target = match app.home_target() {
                 Some(t) => Some(t),

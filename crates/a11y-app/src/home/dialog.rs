@@ -429,11 +429,7 @@ pub fn finish(app: &mut App, d: Dialog) {
             }
         }),
         Intent::RenameFolder(p, f) => lib.rename_folder(&p, &f, &text),
-        Intent::RenameFile(id) => lib.rename_file(&id, &text).map(|_| {
-            if app.lib_file.as_ref().is_some_and(|f| f.id == id) {
-                app.rename_library_file(&text);
-            }
-        }),
+        Intent::RenameFile(id) => app.rename_library_file_by_id(&id, &text),
         Intent::MoveFile(id) => match choice {
             Some(c) => lib.move_file(&id, &c.project, c.folder.as_deref()).map(|_| {
                 if let Some(lf) = app.lib_file.as_mut().filter(|f| f.id == id) {
@@ -479,6 +475,9 @@ pub fn finish(app: &mut App, d: Dialog) {
     };
     if let Err(e) = res {
         app.show_toast(e.to_string(), true);
+        if matches!(d.intent, Intent::RenameFile(_)) {
+            app.dialog = Some(d);
+        }
     }
     if dirty {
         if let Some(h) = app.home.as_mut() {

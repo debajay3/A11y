@@ -252,3 +252,19 @@ fn copy_as_svg_then_paste_round_trips_the_layer() {
     let pm = a11y_render::render_node(&s.app().doc, root, 1.0).unwrap();
     assert!(pm.data().chunks_exact(4).any(|p| p[3] > 0));
 }
+
+#[test]
+fn paste_shortcut_and_text_event_insert_only_once_in_either_order() {
+    for key in [Key::V, Key::Paste] {
+        for key_first in [false, true] {
+            let mut s = Sim::new();
+            let before = s.ids();
+            let shortcut = Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+            let paste = Event::Paste(ICON.into());
+            s.frame(if key_first { vec![shortcut, paste] } else { vec![paste, shortcut] });
+            assert_eq!(s.new_ids(&before).len(), 3, "only one SVG should be inserted");
+            s.shell.app.undo();
+            assert_eq!(s.ids(), before, "one undo removes the paste");
+        }
+    }
+}

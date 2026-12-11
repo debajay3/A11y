@@ -129,7 +129,9 @@ pub fn show(lib: &Library, h: &mut Home, ui: &mut Ui, rect: Rect, acts: &mut Vec
     top += 1.0;
 
     let content = Rect::from_min_max(Pos2::new(rect.left(), top), rect.max);
-    if trash {
+    if h.searching() {
+        search_results(h, ui, content, acts);
+    } else if trash {
         trash_view(h, ui, content, acts);
     } else if projects {
         crate::organizations::projects::show(lib, h, ui, content, acts);
@@ -235,6 +237,7 @@ fn empty_state(h: &Home, ui: &Ui, area: Rect) {
         match &h.section {
             Section::Shared => ("Shared library".into(), "Connect to a workspace to see shared files.".into()),
             Section::Projects => ("No projects yet".into(), "Create a project to organize your design files.".into()),
+            Section::Drafts => ("No drafts yet".into(), "Create a design file here without adding it to a project.".into()),
             Section::Recents => ("No files yet".into(), "Create a design file, or import a .fig, .pen, .svg or .a11y file to get started.".into()),
             Section::Starred => ("Nothing starred".into(), "Right-click a file and choose Star to keep it handy here.".into()),
             Section::Project(..) => ("This project is empty".into(), "Create a design file here, or drag files in from other projects.".into()),
@@ -598,4 +601,54 @@ fn trash_view(h: &mut Home, ui: &mut Ui, content: Rect, acts: &mut Vec<Act>) {
         }
     });
     crate::panels::scrollbar(ui, content, scroll, content_h);
+}
+
+/// Name search keeps entity types and locations visible, including empty folders.
+fn search_results(h: &Home, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
+    let query = h.search.trim().to_lowercase();
+    let mut rows: Vec<(String, String, String, Act)> = Vec::new();
+    for project in &h.snap.projects {
+        if matches!(h.section, Section::Drafts) {
+            continue;
+        }
+        if let Section::Project(id, _) = &h.section {
+            if id != &project.id {
+                continue;
+            }
+        } else if project.name.to_lowercase().contains(&query) {
+            rows.push((format!("search-project-{}", project.id), project.name.clone(), "Project".into(), Act::Go(Section::Project(project.id.clone(), None))));
+        }
+        for folder in &project.folders {
+            if folder.name.to_lowercase().contains(&query) {
+                rows.push((
+                    format!("search-folder-{}", folder.id),
+                    folder.name.clone(),
+                    format!("Folder · {}", project.name),
+                    Act::Go(Section::Project(project.id.clone(), Some(folder.id.clone()))),
+                ));
+            }
+        }
+    }
+    for file in h.files() {
+        rows.push((format!("home-card-{}", file.name), file.name.clone(), format!("File · {}", h.snap.project_name(&file.project)), Act::Open(file.id)));
+    }
+    let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(theme::HOME_PAD)));
+    body.set_clip_rect(rect.intersect(ui.clip_rect()));
+    egui::ScrollArea::vertical().id_salt("library-name-results").show(&mut body, |ui| {
+        if rows.is_empty() {
+            ui.label("No matching projects, folders, or files");
+        }
+        for (key, name, location, action) in rows {
+            let row = ui.add(
+                egui::Button::new(egui::RichText::new(format!("{name}\n{location}")).size(13.0))
+                    .shortcut_text("")
+                    .frame_when_inactive(false)
+                    .min_size(Vec2::new(ui.available_width(), 48.0)),
+            );
+            widgets::record(ui, &key, row.rect);
+            if row.clicked() {
+                acts.push(action);
+            }
+        }
+    });
 }

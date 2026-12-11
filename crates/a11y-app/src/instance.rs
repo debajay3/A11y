@@ -57,6 +57,9 @@ pub fn default_dir() -> PathBuf {
 
 /// A `a11y://join/...` link without control characters and of a sane length.
 pub fn valid_link(link: &str) -> bool {
+    if crate::desktop::file_link::parse(link).is_some() {
+        return true;
+    }
     link.len() <= MAX_LINE - 32
         && ["a11y://join/", "desigma://join/"]
             .iter()

@@ -219,3 +219,42 @@ fn a_reconnecting_guest_sees_a_banner_without_save_a_copy_until_it_gives_up() {
     guest.frame(vec![]);
     assert!(!has(&guest, "collab-save-copy"), "nothing to save yet: the connection may come back");
 }
+
+#[test]
+fn read_only_guest_menu_actions_cannot_modify_the_document() {
+    use crate::panels::menus::{self, Action};
+    let mut host = Sim::new();
+    let net = Net::default();
+    host.shell.app.start_sharing_with(Box::new(MemHost(net.clone())), false, false, Role::Viewer);
+    let mut guest = Sim::new();
+    guest.shell.app.join_with(Box::new(connect(&net, "Viewer")));
+    for _ in 0..8 {
+        host.frame(vec![]);
+        guest.frame(vec![]);
+    }
+    assert!(guest.app().read_only());
+    let page = guest.app().page;
+    let initial = guest.app().doc.to_json().unwrap();
+    assert!(guest.shell.app.add_page().is_none());
+    assert!(guest.shell.app.duplicate_page(page).is_none());
+    assert!(!guest.shell.app.delete_page(page));
+    guest.shell.app.move_page(page, 1);
+    assert_eq!(guest.app().page, page);
+    assert_eq!(guest.app().doc.to_json().unwrap(), initial);
+    guest.shell.app.select_all_layers();
+    let before = guest.app().doc.to_json().unwrap();
+    let ctx = guest.ctx.clone();
+    for action in [
+        Action::Delete,
+        Action::Group,
+        Action::TextBold,
+        Action::UseAsMask,
+        Action::RotateQuarter(true),
+        Action::DistributeAxis(false),
+        Action::Undo,
+        Action::Redo,
+    ] {
+        menus::run(&mut guest.shell.app, &ctx, action);
+        assert_eq!(guest.app().doc.to_json().unwrap(), before, "{action:?}");
+    }
+}

@@ -12,6 +12,7 @@ struct Sim {
     mods: Modifiers,
     cursor: egui::CursorIcon,
     shapes: Vec<egui::epaint::ClippedShape>,
+    window_drag_requested: bool,
 }
 
 impl Sim {
@@ -21,7 +22,16 @@ impl Sim {
     fn with(opts: Options) -> Self {
         let ctx = Context::default();
         let shell = Shell::build(&ctx, opts);
-        let mut s = Sim { ctx, shell, t: 0.0, pos: Pos2::new(700.0, 500.0), mods: Modifiers::NONE, cursor: egui::CursorIcon::Default, shapes: Vec::new() };
+        let mut s = Sim {
+            ctx,
+            shell,
+            t: 0.0,
+            pos: Pos2::new(700.0, 500.0),
+            mods: Modifiers::NONE,
+            cursor: egui::CursorIcon::Default,
+            shapes: Vec::new(),
+            window_drag_requested: false,
+        };
         s.frame(vec![]);
         s.frame(vec![]);
         s
@@ -45,6 +55,8 @@ impl Sim {
             eframe::App::logic(shell, ui.ctx(), &mut eframe::Frame::_new_kittest());
             shell.draw(ui)
         });
+        self.window_drag_requested |=
+            out.viewport_output.values().any(|viewport| viewport.commands.iter().any(|command| matches!(command, egui::ViewportCommand::StartDrag)));
         self.cursor = out.platform_output.cursor_icon;
         self.shapes = out.shapes;
     }
@@ -289,13 +301,13 @@ fn hand_tool_pans() {
 #[test]
 fn layers_panel_click_and_visibility_toggle() {
     let mut s = Sim::new();
-    // first row (top-most layer = "Dashboard") of the layers list
-    s.click(Pos2::new(180.0, 241.0));
     let dash = s.by_name("Dashboard");
+    let row = s.rect_of(&format!("layer-row-{}", dash.0));
+    s.click(row.center());
     assert_eq!(s.app().selection, vec![dash]);
     // hover reveals the eye button at the row's right edge
-    s.mv(Pos2::new(180.0, 241.0));
-    s.click(Pos2::new(297.0 - 8.0 - 12.0 - 1.0, 241.0));
+    s.mv(row.center());
+    s.click(Pos2::new(row.right() - 20.0, row.center().y));
     assert!(!s.app().doc.get(dash).unwrap().visible);
     s.cmd_key(Key::Z);
     assert!(s.app().doc.get(dash).unwrap().visible);
@@ -307,7 +319,7 @@ fn layers_drag_reparents_into_frame() {
     let welcome = s.by_name("Welcome");
     let card = s.by_name("Card");
     // rows: Dashboard (241), Card (273), Welcome (305). Drag Card onto the middle of Welcome.
-    s.drag(Pos2::new(180.0, 273.0), Pos2::new(180.0, 305.0));
+    s.drag(s.rect_of(&format!("layer-row-{}", card.0)).center(), s.rect_of(&format!("layer-row-{}", welcome.0)).center());
     assert_eq!(s.app().doc.get(card).unwrap().parent, Some(welcome));
 }
 
@@ -401,13 +413,13 @@ fn page_context_menu_duplicates_and_deletes() {
     let mut s = Sim::new();
     let n = s.app().doc.pages.len();
     // second page row, then the menu opens at the pointer
-    s.right_click(Pos2::new(150.0, 141.0));
+    s.right_click(s.rect_of(&format!("page-row-{}", s.app().doc.pages[1].0)).center());
     assert!(s.app().layers.page_menu.is_some());
-    s.click(Pos2::new(180.0, 141.0 + 4.0 + 24.0 + 12.0)); // Duplicate
+    s.click(s.rect_of("menu-item-Duplicate").center());
     assert_eq!(s.app().doc.pages.len(), n + 1);
     assert!(s.app().layers.page_menu.is_none());
     s.right_click(Pos2::new(150.0, 118.0));
-    s.click(Pos2::new(180.0, 118.0 + 4.0 + 48.0 + 12.0)); // Delete
+    s.click(s.rect_of("menu-item-Delete").center());
     assert_eq!(s.app().doc.pages.len(), n);
     s.cmd_key(Key::Z);
     assert_eq!(s.app().doc.pages.len(), n + 1);
@@ -417,8 +429,8 @@ fn page_context_menu_duplicates_and_deletes() {
 fn page_context_menu_rename() {
     let mut s = Sim::new();
     let pid = s.app().doc.pages[1];
-    s.right_click(Pos2::new(150.0, 141.0));
-    s.click(Pos2::new(180.0, 141.0 + 4.0 + 12.0)); // Rename
+    s.right_click(s.rect_of(&format!("page-row-{}", s.app().doc.pages[1].0)).center());
+    s.click(s.rect_of("menu-item-Rename").center());
     assert_eq!(s.app().layers.renaming_page, Some(pid));
     s.frame(vec![]);
     s.type_text("Renamed");
@@ -433,7 +445,9 @@ fn dragging_a_page_row_reorders_it() {
     let mut s = Sim::new();
     let first = s.app().doc.pages[0];
     // drag page 1 below page 2 (slot 2)
-    s.drag(Pos2::new(150.0, 118.0), Pos2::new(150.0, 118.0 + 28.0));
+    let a = s.rect_of(&format!("page-row-{}", first.0));
+    let b = s.rect_of(&format!("page-row-{}", s.app().doc.pages[1].0));
+    s.drag(a.center(), Pos2::new(b.center().x, b.bottom() - 2.0));
     assert_eq!(s.app().doc.pages[1], first);
     s.cmd_key(Key::Z);
     assert_eq!(s.app().doc.pages[0], first);
@@ -1011,4 +1025,117 @@ fn projects_next_to_the_library_are_reported() {
     std::fs::create_dir_all(base.join("projects")).unwrap();
     assert_eq!(crate::shell::stray_projects_dir(&lib), Some(base.join("projects")));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn page_search_filters_names_and_selects_the_matching_page() {
+    let mut s = Sim::new();
+    let count = s.app().doc.pages.len();
+    let first = s.app().doc.pages[0];
+    let second = s.app().doc.pages[1];
+    let top = s.rect_of(&format!("page-row-{}", first.0)).top();
+    let search = s.rect_of("page-search");
+    s.click(search.center());
+    s.type_text("comPoN");
+    s.frame(vec![]);
+    let row = s.rect_of(&format!("page-row-{}", second.0));
+    assert!((row.top() - top - 36.0).abs() < 0.1);
+    s.click(row.center());
+    assert_eq!(s.app().page, second);
+    assert_eq!(s.app().doc.pages.len(), count);
+    s.click(search.center());
+    assert!(!s.app().layers.page_search_open);
+    assert!(s.app().layers.page_query.is_empty());
+}
+
+#[test]
+fn page_move_menu_and_outside_drop_preserve_order_and_undo() {
+    let mut s = Sim::new();
+    let original = s.app().doc.pages.clone();
+    let second = original[1];
+    let row = s.rect_of(&format!("page-row-{}", second.0));
+    s.right_click(row.center());
+    let up = s.rect_of("menu-item-Move up");
+    s.click(up.center());
+    assert_eq!(s.app().doc.pages[0], second);
+    s.cmd_key(Key::Z);
+    assert_eq!(s.app().doc.pages, original);
+    let row = s.rect_of(&format!("page-row-{}", original[0].0));
+    s.drag(row.center(), Pos2::new(800.0, 700.0));
+    assert_eq!(s.app().doc.pages, original, "dropping on canvas must cancel page reorder");
+}
+
+#[test]
+fn page_search_empty_state_does_not_change_the_active_page() {
+    let mut s = Sim::new();
+    let page = s.app().page;
+    s.shell.app.layers.page_search_open = true;
+    s.shell.app.layers.page_query = "does-not-exist".into();
+    s.frame(vec![]);
+    let (texts, _) = crate::lint::scan_shapes(&s.shapes);
+    assert!(texts.iter().any(|t| t.text == "No matching pages"));
+    assert_eq!(s.app().page, page);
+}
+
+#[test]
+fn page_and_layer_sections_collapse_and_restore_without_editing() {
+    let mut s = Sim::new();
+    let page = s.app().page;
+    let selection = s.app().selection.clone();
+    let pages = s.app().doc.pages.clone();
+    let expanded = s.rect_of("section-toggle-Layers");
+    let page_row = s.rect_of(&format!("page-row-{}", page.0));
+    let layer = s.by_name("Dashboard");
+    assert_eq!(page_row.height(), s.rect_of(&format!("layer-row-{}", layer.0)).height());
+    s.click(s.rect_of("section-toggle-Pages").center());
+    assert!(s.app().layers.pages_collapsed);
+    let collapsed = s.rect_of("section-toggle-Layers");
+    assert_eq!(expanded.top() - collapsed.top(), pages.len() as f32 * page_row.height() + 8.0);
+    s.click(s.rect_of("section-toggle-Layers").center());
+    assert!(s.app().layers.layers_collapsed);
+    s.click(s.rect_of("section-toggle-Pages").center());
+    assert!(!s.app().layers.pages_collapsed);
+    assert!(s.rect_of("section-toggle-Layers").top() > expanded.top());
+    s.click(s.rect_of("section-toggle-Layers").center());
+    assert_eq!(s.rect_of("section-toggle-Layers").top(), expanded.top());
+    assert!(!s.app().layers.layers_collapsed);
+    assert_eq!(s.app().page, page);
+    assert_eq!(s.app().selection, selection);
+    assert_eq!(s.app().doc.pages, pages);
+    s.click(s.rect_of("section-toggle-Pages").center());
+    s.click(s.rect_of("page-search").center());
+    assert!(!s.app().layers.pages_collapsed);
+    assert!(s.app().layers.page_search_open);
+    s.click(s.rect_of("section-toggle-Layers").center());
+    s.click(s.rect_of("layers-search").center());
+    assert!(!s.app().layers.layers_collapsed);
+    assert!(s.app().layers.filter_open);
+}
+
+#[test]
+fn collapsed_layers_gives_pages_the_remaining_sidebar_height() {
+    let mut s = Sim::new();
+    for _ in 0..12 {
+        s.shell.app.add_page();
+    }
+    s.frame(vec![]);
+    let page = s.app().page;
+    let normal = s.rect_of("pages-list");
+    let header = s.rect_of("section-toggle-Layers");
+    s.click(header.center());
+    let tall = s.rect_of("pages-list");
+    let bottom_header = s.rect_of("section-toggle-Layers");
+    assert_eq!(tall.top(), normal.top());
+    assert!(tall.height() > normal.height());
+    assert_eq!(tall.bottom() + 8.0, bottom_header.top());
+    assert_eq!(bottom_header.bottom(), s.app().canvas_rect.bottom());
+    let last = s.rect_of(&format!("page-row-{}", page.0));
+    assert!(tall.contains(last.center()), "additional pages are visible in the reclaimed space");
+    s.click(s.rect_of("section-toggle-Pages").center());
+    assert_eq!(s.rect_of("section-toggle-Layers"), bottom_header);
+    s.click(s.rect_of("section-toggle-Pages").center());
+    s.click(s.rect_of("section-toggle-Layers").center());
+    assert_eq!(s.rect_of("pages-list"), normal);
+    assert_eq!(s.rect_of("section-toggle-Layers"), header);
+    assert_eq!(s.app().page, page);
 }

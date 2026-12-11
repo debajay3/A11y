@@ -17,7 +17,13 @@ fn audit(label: &str, opts: Options) -> Vec<lint::Finding> {
     if label.contains("picker") {
         assert!(texts.iter().any(|t| t.text == "Custom"), "[{label}] picker not painted");
     }
-    let mut out = lint::check_text(&texts, &boxes);
+    // Foreground menu text must be checked against its own rows, not fields
+    // behind the popup that happen to overlap its text centres.
+    let menu_rows: Vec<_> =
+        texts.iter().filter_map(|t| s.ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(("test-rect", format!("menu-item-{}", t.text)))))).collect();
+    let (menu_text, other_text): (Vec<_>, Vec<_>) = texts.into_iter().partition(|t| menu_rows.iter().any(|row| *row == t.clip));
+    let mut out = lint::check_text(&other_text, &boxes);
+    out.extend(lint::check_text(&menu_text, &menu_rows));
     out.extend(lint::check_icons(&lint::take_icons()));
     for f in &mut out {
         f.what = format!("[{label}] {}", f.what);

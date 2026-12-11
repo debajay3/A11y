@@ -88,3 +88,53 @@ pub fn register() {
         }
     });
 }
+
+/// Disable AppKit's own background dragging on the actual created window.
+/// The winit builder only sends the setter when its flag is true; false alone
+/// does not override a native window's existing value. Call on the main thread.
+pub fn configure_tab_dragging(cc: &eframe::CreationContext<'_>) -> Result<(), String> {
+    use objc2::runtime::{AnyObject, Bool};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = cc.window_handle().map_err(|error| error.to_string())?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return Err("No AppKit window handle".into()) };
+    // The borrowed handle keeps the NSView alive for this call; CreationContext
+    // is invoked on AppKit's main thread. Do not retain or store these pointers.
+    unsafe {
+        let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+        let window: *mut AnyObject = msg_send![view, window];
+        if window.is_null() {
+            return Err("The content view has no window".into());
+        }
+        let _: () = msg_send![window, setMovable: Bool::NO];
+        let before: Bool = msg_send![window, isMovableByWindowBackground];
+        let _: () = msg_send![window, setMovableByWindowBackground: Bool::NO];
+        let after: Bool = msg_send![window, isMovableByWindowBackground];
+        eprintln!("A11y native tab drag guard v2: region-controlled movement; background {} -> {}", before.as_bool(), after.as_bool());
+        if after.as_bool() {
+            return Err("AppKit background dragging remains enabled".into());
+        }
+    }
+    Ok(())
+}
+
+/// AppKit also has title-bar dragging independent of background dragging. Gate
+/// native movement to the empty title-bar region identified by the editor.
+pub fn set_native_window_dragging(frame: &eframe::Frame, allowed: bool) {
+    use objc2::runtime::{AnyObject, Bool};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = frame.window_handle() else { return };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
+    // Frame UI callbacks run on the main thread and the borrowed handle remains
+    // valid for the call. No pointers escape this scope.
+    unsafe {
+        let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+        let window: *mut AnyObject = msg_send![view, window];
+        if window.is_null() {
+            return;
+        }
+        let current: Bool = msg_send![window, isMovable];
+        if current.as_bool() != allowed {
+            let _: () = msg_send![window, setMovable: Bool::new(allowed)];
+        }
+    }
+}

@@ -57,7 +57,7 @@ pub fn show(
         .frame(egui::Frame::NONE)
         .margin(egui::Margin::ZERO)
         .vertical_align(egui::Align::Center)
-        .hint_text(egui::RichText::new(crate::i18n::tr("Search files")).font(theme::font_body()).color(theme::TEXT_TERTIARY))
+        .hint_text(egui::RichText::new(crate::i18n::tr("Search by name")).font(theme::font_body()).color(theme::TEXT_TERTIARY))
         .min_size(tr.size())
         .desired_width(tr.width());
     ui.put(tr, te);
@@ -73,6 +73,7 @@ pub fn show(
     for (icon, label, section, key) in [
         (Icon::Folder, "Shared library", Section::Shared, "shared"),
         (Icon::Clock, "Recents", Section::Recents, "recents"),
+        (Icon::File, "Drafts", Section::Drafts, "drafts"),
         (Icon::Star, "Starred", Section::Starred, "starred"),
     ] {
         let r = Rect::from_min_size(Pos2::new(x0 + 8.0, y), Vec2::new(w - 16.0, ROW_H));

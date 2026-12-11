@@ -71,6 +71,7 @@ pub enum TextCmd {
     Bold,
     Italic,
     Underline,
+    Strikethrough,
     SizeUp,
     SizeDown,
     List(ListKind),
@@ -547,46 +548,38 @@ pub fn text_command(app: &mut App, cmd: TextCmd) {
         }
         return;
     }
-    let ids = app.selection.clone();
-    for id in ids {
-        let Some(t) = app.doc.get(id).and_then(|n| n.kind.any_text()).cloned() else { continue };
-        let sum = richtext::summary(&t, 0..t.content.len());
-        match cmd {
-            TextCmd::List(kind) => {
-                app.edit_nodes(&[id], |n| {
-                    let is_text = matches!(n.kind, NodeKind::Text(_));
-                    if let Some(t) = n.kind.any_text_mut() {
-                        let len = t.content.len();
-                        richtext::toggle_list(t, 0..len, kind);
-                        if is_text {
-                            n.size = layout::fit_text(t, n.size);
-                        }
-                    }
-                });
+    let ids: Vec<_> = app.selection.iter().copied().filter(|id| app.doc.get(*id).is_some_and(|n| n.kind.any_text().is_some())).collect();
+    if ids.is_empty() {
+        return;
+    }
+    // A multi-layer text command is one undo step, just like other menu edits.
+    app.edit_nodes(&ids, |n| {
+        let is_text = matches!(n.kind, NodeKind::Text(_));
+        if let Some(t) = n.kind.any_text_mut() {
+            let sum = richtext::summary(t, 0..t.content.len());
+            match cmd {
+                TextCmd::List(kind) => {
+                    let len = t.content.len();
+                    richtext::toggle_list(t, 0..len, kind);
+                }
+                c => richtext::apply_all(t, &style_fn(c, Some(&sum))),
             }
-            c => {
-                let f = style_fn(c, Some(&sum));
-                app.edit_nodes(&[id], |n| {
-                    let is_text = matches!(n.kind, NodeKind::Text(_));
-                    if let Some(t) = n.kind.any_text_mut() {
-                        richtext::apply_all(t, &f);
-                        if is_text {
-                            n.size = layout::fit_text(t, n.size);
-                        }
-                    }
-                });
+            if is_text {
+                n.size = layout::fit_text(t, n.size);
             }
         }
-    }
+    });
 }
 
 fn style_fn(cmd: TextCmd, sum: Option<&richtext::Summary>) -> impl Fn(&mut TextStyle) {
     let bold = sum.and_then(|s| s.weight).is_some_and(|w| w >= 600);
     let italic = sum.and_then(|s| s.italic) == Some(true);
+    let strike = sum.and_then(|s| s.decoration) == Some(TextDecoration::Strikethrough);
     let underline = sum.and_then(|s| s.decoration) == Some(TextDecoration::Underline);
     move |st: &mut TextStyle| match cmd {
         TextCmd::Bold => st.font_weight = if bold { 400 } else { 700 },
         TextCmd::Italic => st.italic = !italic,
+        TextCmd::Strikethrough => st.decoration = if strike { TextDecoration::None } else { TextDecoration::Strikethrough },
         TextCmd::Underline => st.decoration = if underline { TextDecoration::None } else { TextDecoration::Underline },
         TextCmd::SizeUp => st.font_size = (st.font_size + 1.0).min(1000.0),
         TextCmd::SizeDown => st.font_size = (st.font_size - 1.0).max(1.0),

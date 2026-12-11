@@ -77,6 +77,12 @@ impl Shell {
             shell.app.accounts.load();
         }
         shell.native_titlebar = !screenshot;
+        #[cfg(target_os = "macos")]
+        if !screenshot && cfg!(feature = "enhanced-desktop") {
+            if let Err(error) = crate::macos::configure_tab_dragging(cc) {
+                eprintln!("A11y native tab drag guard: {error}");
+            }
+        }
         if let Some(rs) = &cc.wgpu_render_state {
             if let Some(max) = canvas::gpu::init(rs) {
                 shell.app.canvas.gpu.available = true;
@@ -162,7 +168,11 @@ impl Shell {
             app.open_path(f.clone());
         }
         if let Some(link) = opts.join.clone() {
-            app.open_join(Some(link));
+            if let Some(id) = crate::desktop::file_link::parse(&link) {
+                app.open_library_file(&id);
+            } else {
+                app.open_join(Some(link));
+            }
         }
         if let Some(id) = &opts.open_id {
             app.open_library_file(id);
@@ -423,8 +433,8 @@ impl Shell {
                         menus::run(&mut self.app, ctx, Action::Copy);
                     }
                 }
-                Event::Key { key: Key::V, pressed: true, repeat: false, modifiers, .. }
-                    if !editing_text && modifiers.command && !modifiers.shift && !modifiers.alt && !paste_event =>
+                Event::Key { key, pressed: true, repeat: false, modifiers, .. }
+                    if !editing_text && (key == Key::Paste || (key == Key::V && modifiers.command && !modifiers.shift && !modifiers.alt)) && !paste_event =>
                 {
                     if !crate::motion::timeline::paste_keys(&mut self.app, ctx) {
                         if cfg!(feature = "enhanced-desktop") {
@@ -480,6 +490,7 @@ impl Shell {
                 (Key::Num4, true, _) => Some(Action::ToggleLayoutGrids),
                 (Key::B, false, false) => Some(Action::TextBold),
                 (Key::I, false, false) => Some(Action::TextItalic),
+                (Key::I, true, false) => Some(Action::Tool(Tool::Image)),
                 (Key::U, false, false) => Some(Action::TextUnderline),
                 (Key::Period, true, false) => Some(Action::TextSizeUp),
                 (Key::Comma, true, false) => Some(Action::TextSizeDown),
@@ -491,7 +502,7 @@ impl Shell {
                 (Key::OpenBracket, true, _) => Some(Action::SendToBack),
                 (Key::Equals | Key::Plus, _, _) => Some(Action::ZoomIn),
                 (Key::Minus, _, _) => Some(Action::ZoomOut),
-                (Key::Backslash, _, _) => Some(Action::ToggleSidebar),
+                (Key::Backslash, _, _) => Some(Action::ToggleEditorUi),
                 (Key::K, false, false) => Some(Action::OpenPalette),
                 (Key::Enter, false, true) => {
                     app.start_present();
@@ -503,6 +514,21 @@ impl Shell {
                 menus::run(app, ctx, a);
             }
             return;
+        }
+        if m.alt && !m.shift {
+            let align = match key {
+                Key::A => Some(crate::ops::Align::Left),
+                Key::H => Some(crate::ops::Align::HCenter),
+                Key::D => Some(crate::ops::Align::Right),
+                Key::W => Some(crate::ops::Align::Top),
+                Key::V => Some(crate::ops::Align::VCenter),
+                Key::S => Some(crate::ops::Align::Bottom),
+                _ => None,
+            };
+            if let Some(align) = align {
+                menus::run(app, ctx, Action::Align(align));
+                return;
+            }
         }
         if app.canvas.vedit.is_some() && canvas::vector::key(app, key, m) {
             return;
@@ -721,7 +747,12 @@ impl eframe::App for Shell {
         if self.app.fonts.is_loading() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
+        self.app.desktop_tabs.native_drag_allowed = false;
         self.draw(ui);
+        #[cfg(target_os = "macos")]
+        if self.native_titlebar && cfg!(feature = "enhanced-desktop") {
+            crate::macos::set_native_window_dragging(_frame, self.app.desktop_tabs.native_drag_allowed);
+        }
     }
 }
 
@@ -863,6 +894,14 @@ impl Shell {
         } else {
             ui
         };
+        if crate::desktop::tabs::show_new_file_page(&mut self.app, ui) {
+            // The covered editor has no paint pass to consume its dirty revision.
+            crate::canvas::tiles::take_rev(&mut self.app);
+            self.app.autosave_tick(&ctx);
+            self.toast(ui, ui.max_rect());
+            crate::home::dialog::show(&mut self.app, &ctx);
+            return;
+        }
         if self.app.home.is_some() {
             self.home_frame(ui, &ctx);
             crate::plugins::ui::show(&mut self.app, &ctx);
@@ -884,21 +923,22 @@ impl Shell {
 
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, theme::BG);
-        let rail_w = theme::RAIL_WIDTH + theme::BORDER_WIDTH;
+        let hidden_ui = self.app.ui.hide_editor_ui;
+        let rail_w = if hidden_ui { 0.0 } else { theme::RAIL_WIDTH + theme::BORDER_WIDTH };
         let panel_w = theme::LEFT_PANEL_WIDTH + theme::BORDER_WIDTH;
         let rail_rect = Rect::from_min_max(full.min, Pos2::new(full.left() + rail_w, full.bottom()));
         let left_rect = Rect::from_min_max(Pos2::new(rail_rect.right(), full.top()), Pos2::new(rail_rect.right() + panel_w, full.bottom()));
         // a board has no right panel: its contextual toolbar floats over the canvas instead
         let board = self.app.is_board();
-        let right_w = if board { 0.0 } else { theme::RIGHT_PANEL_WIDTH + theme::BORDER_WIDTH };
+        let right_w = if board || hidden_ui { 0.0 } else { theme::RIGHT_PANEL_WIDTH + theme::BORDER_WIDTH };
         let right_rect = Rect::from_min_max(Pos2::new(full.right() - right_w, full.top()), full.max);
-        let canvas_left = if self.app.ui.left_collapsed { rail_rect.right() } else { left_rect.right() };
+        let canvas_left = if hidden_ui || self.app.ui.left_collapsed { rail_rect.right() } else { left_rect.right() };
         let deck = self.app.is_deck();
-        let notes_h = if deck { 132.0_f32.min(full.height() * 0.28) } else { 0.0 };
+        let notes_h = if deck && !hidden_ui { 132.0_f32.min(full.height() * 0.28) } else { 0.0 };
         let canvas_rect = Rect::from_min_max(Pos2::new(canvas_left, full.top()), Pos2::new(right_rect.left(), full.bottom() - notes_h));
         let notes_rect = Rect::from_min_max(Pos2::new(canvas_left, canvas_rect.bottom()), Pos2::new(right_rect.left(), full.bottom()));
         // Motion mode: the timeline docks under the canvas and the toolbar floats above it.
-        let motion_on = self.app.motion.enabled && !board && !deck;
+        let motion_on = self.app.motion.enabled && !board && !deck && !hidden_ui;
         let (canvas_rect, timeline_rect) = if motion_on {
             let (c, t) = crate::motion::timeline::split(&ctx, canvas_rect);
             (c, Some(t))
@@ -913,49 +953,59 @@ impl Shell {
             let content = Rect::from_min_max(Pos2::new(rail_rect.right(), full.top()), full.max);
             crate::variables::view::show(&mut self.app, ui, content);
         } else {
-            canvas::show(&mut self.app, ui, canvas_rect);
-            if let Some(tr) = timeline_rect {
-                crate::motion::timeline::show(&mut self.app, ui, tr);
-            }
-            if deck {
-                crate::decks::ui::notes(&mut self.app, ui, notes_rect);
-            }
-            rail::show(&mut self.app, ui, rail_rect);
-            if self.app.ui.left_collapsed {
-                let b = Rect::from_min_size(Pos2::new(canvas_rect.left() + 8.0, canvas_rect.top() + 8.0), Vec2::splat(theme::PANEL_ACTION_BUTTON));
-                ui.painter().rect_filled(b, theme::cr(theme::RADIUS_MEDIUM), theme::BG);
-                if widgets::icon_button(ui, b, "show-sidebar", Icon::Sidebar, false, "Show sidebar").clicked() {
-                    self.app.ui.left_collapsed = false;
+            crate::desktop::split::show(&mut self.app, ui, canvas_rect);
+            if !hidden_ui {
+                if let Some(tr) = timeline_rect {
+                    crate::motion::timeline::show(&mut self.app, ui, tr);
                 }
-            } else if deck {
-                let mode = Rect::from_min_size(left_rect.min, Vec2::new(left_rect.width(), 36.0));
-                crate::decks::ui::mode_bar(&mut self.app, ui, mode);
-                let body = Rect::from_min_max(Pos2::new(left_rect.left(), mode.bottom()), left_rect.max);
-                if self.app.decks.design_mode {
-                    left::show(&mut self.app, ui, body);
+                if deck {
+                    crate::decks::ui::notes(&mut self.app, ui, notes_rect);
+                }
+                rail::show(&mut self.app, ui, rail_rect);
+                if self.app.ui.left_collapsed {
+                    let b = Rect::from_min_size(Pos2::new(canvas_rect.left() + 8.0, canvas_rect.top() + 8.0), Vec2::splat(theme::PANEL_ACTION_BUTTON));
+                    ui.painter().rect_filled(b, theme::cr(theme::RADIUS_MEDIUM), theme::BG);
+                    if widgets::icon_button(ui, b, "show-sidebar", Icon::Sidebar, false, "Show sidebar").clicked() {
+                        self.app.ui.left_collapsed = false;
+                    }
+                } else if deck {
+                    let mode = Rect::from_min_size(left_rect.min, Vec2::new(left_rect.width(), 36.0));
+                    crate::decks::ui::mode_bar(&mut self.app, ui, mode);
+                    let body = Rect::from_min_max(Pos2::new(left_rect.left(), mode.bottom()), left_rect.max);
+                    if self.app.decks.design_mode {
+                        left::show(&mut self.app, ui, body);
+                    } else {
+                        crate::decks::ui::sidebar(&mut self.app, ui, body);
+                    }
                 } else {
-                    crate::decks::ui::sidebar(&mut self.app, ui, body);
+                    left::show(&mut self.app, ui, left_rect);
+                }
+                if board {
+                    crate::board::toolbar::show(&mut self.app, ui, canvas_rect_for_toolbar(full));
+                    crate::board::bar::show(&mut self.app, ui, canvas_rect);
+                    crate::board::section::rename_ui(&mut self.app, ui, canvas_rect);
+                    crate::board::canvas::zoom_pill(&mut self.app, ui, canvas_rect);
+                    crate::board::session::show(&mut self.app, ui, canvas_rect);
+                    crate::collab::ui::board_strip(&mut self.app, ui, canvas_rect);
+                } else {
+                    right::show(&mut self.app, ui, right_rect);
+                    let tb = if deck {
+                        canvas_rect
+                    } else if timeline_rect.is_some() {
+                        Rect::from_min_max(full.min, Pos2::new(full.right(), canvas_rect.bottom()))
+                    } else {
+                        canvas_rect_for_toolbar(full)
+                    };
+                    toolbar::show(&mut self.app, ui, tb);
                 }
             } else {
-                left::show(&mut self.app, ui, left_rect);
-            }
-            if board {
-                crate::board::toolbar::show(&mut self.app, ui, canvas_rect_for_toolbar(full));
-                crate::board::bar::show(&mut self.app, ui, canvas_rect);
-                crate::board::section::rename_ui(&mut self.app, ui, canvas_rect);
-                crate::board::canvas::zoom_pill(&mut self.app, ui, canvas_rect);
-                crate::board::session::show(&mut self.app, ui, canvas_rect);
-                crate::collab::ui::board_strip(&mut self.app, ui, canvas_rect);
-            } else {
-                right::show(&mut self.app, ui, right_rect);
-                let tb = if deck {
-                    canvas_rect
-                } else if timeline_rect.is_some() {
-                    Rect::from_min_max(full.min, Pos2::new(full.right(), canvas_rect.bottom()))
-                } else {
-                    canvas_rect_for_toolbar(full)
-                };
-                toolbar::show(&mut self.app, ui, tb);
+                // Keep an obvious exit even when the menu and toolbars are hidden.
+                let restore = Rect::from_min_size(Pos2::new(canvas_rect.right() - 104.0, canvas_rect.top() + 8.0), Vec2::new(96.0, 28.0));
+                let response = ui.put(restore, egui::Button::new(egui::RichText::new("Show UI").size(13.0)));
+                widgets::record(ui, "restore-editor-ui", response.rect);
+                if response.clicked() {
+                    self.app.ui.hide_editor_ui = false;
+                }
             }
             crate::history::banner::show(&mut self.app, ui, canvas_rect);
             crate::collab::ui::banner(&mut self.app, ui, canvas_rect);

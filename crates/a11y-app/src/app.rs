@@ -81,6 +81,8 @@ pub struct UiState {
     pub menu: Option<MenuKind>,
     pub menu_anchor: Option<egui::Rect>,
     pub left_collapsed: bool,
+    /// Canvas focus mode; keeps the individual panel preferences intact.
+    pub hide_editor_ui: bool,
     pub rail: Option<RailItem>,
     pub right_tab: Option<RightTab>,
     pub dev_mode: bool,
@@ -99,6 +101,7 @@ pub struct UiState {
     pub hide_layout_grids: bool,
     /// Snap to pixel grid is off (it is on by default, as in Figma).
     pub no_pixel_snap: bool,
+    pub hide_hover_highlight: bool,
 }
 
 pub struct Toast {
@@ -329,6 +332,9 @@ impl App {
     }
 
     pub fn title(&self) -> String {
+        if self.new_file_page_active() {
+            return format!("New file - {}", theme::display_title());
+        }
         let name = if self.doc.name.is_empty() { "Untitled" } else { &self.doc.name };
         format!("{name} - {}", theme::display_title())
     }

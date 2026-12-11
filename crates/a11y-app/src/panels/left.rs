@@ -33,26 +33,63 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
         return;
     }
 
+    // A collapsed Layers section yields its space to Pages, unless Find or Dev owns it.
+    let pages_fill = app.layers.layers_collapsed && !app.ui.dev_mode && !app.find.open;
+    let layers_bottom_y = inner.bottom() - theme::LAYER_HEADER_HEIGHT;
+
     // ---- pages
-    section_title(ui, Rect::from_min_size(Pos2::new(x0, y), Vec2::new(inner.width(), theme::PANEL_TITLE_ROW_HEIGHT)), "Pages");
     let tr = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(inner.width(), theme::PANEL_TITLE_ROW_HEIGHT));
+    section_toggle(ui, tr, "Pages", &mut app.layers.pages_collapsed, 64.0);
     let plus = Rect::from_min_size(
         Pos2::new(tr.right() - theme::PANEL_ACTION_RIGHT_PAD - theme::PANEL_ACTION_BUTTON, tr.top() + 8.0),
         Vec2::splat(theme::PANEL_ACTION_BUTTON),
     );
-    if widgets::icon_button(ui, plus, "page-add", Icon::Plus, false, "Add page").clicked() {
+    if ui.add_enabled_ui(!app.read_only(), |ui| widgets::icon_button(ui, plus, "page-add", Icon::Plus, false, "Add page")).inner.clicked() {
+        app.layers.pages_collapsed = false;
+        app.layers.page_query.clear();
         app.add_page();
     }
     let search = plus.translate(Vec2::new(-theme::PAGES_SEARCH_DX, 0.0));
-    widgets::icon_button(ui, search, "page-search", Icon::Search, false, "Search pages");
+    widgets::record(ui, "page-search", search);
+    let search_clicked = widgets::icon_button(ui, search, "page-search", Icon::Search, app.layers.page_search_open, "Search pages").clicked();
+    if search_clicked {
+        app.layers.pages_collapsed = false;
+        app.layers.page_search_open = !app.layers.page_search_open;
+        app.layers.page_query.clear();
+        app.layers.page_scroll = 0.0;
+    }
     y += theme::PANEL_TITLE_ROW_HEIGHT;
 
-    let n = app.doc.pages.len();
-    let visible = n.min(theme::PAGES_MAX_VISIBLE_ROWS);
-    let list_h = visible as f32 * theme::PAGE_ROW_HEIGHT;
-    let list = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(inner.width(), list_h));
-    pages_list(app, ui, list);
-    y += list_h + 8.0;
+    if !app.layers.pages_collapsed {
+        if app.layers.page_search_open {
+            let rect = Rect::from_min_size(Pos2::new(x0 + 8.0, y + 4.0), Vec2::new(inner.width() - 16.0, 28.0));
+            let response =
+                ui.put(rect, egui::TextEdit::singleline(&mut app.layers.page_query).font(egui::FontId::proportional(13.0)).hint_text("Search pages"));
+            widgets::record(ui, "page-search-input", response.rect);
+            if search_clicked {
+                response.request_focus();
+            }
+            if response.changed() {
+                app.layers.page_scroll = 0.0;
+            }
+            if (response.has_focus() || response.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                app.layers.page_search_open = false;
+                app.layers.page_query.clear();
+                response.surrender_focus();
+            }
+            y += 36.0;
+        }
+        let n = visible_pages(app).len();
+        let visible = n.max(1).min(theme::PAGES_MAX_VISIBLE_ROWS);
+        let list_h = if pages_fill { (layers_bottom_y - y - 8.0).max(0.0) } else { visible as f32 * theme::PAGE_ROW_HEIGHT };
+        let list = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(inner.width(), list_h));
+        widgets::record(ui, "pages-list", list);
+        pages_list(app, ui, list);
+        y += list_h + 8.0;
+    }
+    if pages_fill {
+        y = layers_bottom_y.max(y);
+    }
     widgets::hline(&p, x0, inner.right(), y - 1.0, theme::BORDER);
 
     // ---- find and replace takes the place of the layers
@@ -67,7 +104,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     if app.ui.dev_mode {
         crate::dev::list::tabs(app, ui, lt);
     } else {
-        section_title(ui, lt, "Layers");
+        section_toggle(ui, lt, "Layers", &mut app.layers.layers_collapsed, 40.0);
     }
     if dev_list {
         let below = Rect::from_min_max(Pos2::new(x0, y + theme::LAYER_HEADER_HEIGHT), inner.max);
@@ -79,6 +116,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
         Vec2::splat(theme::PANEL_ACTION_BUTTON),
     );
     if widgets::icon_button(ui, fb, "layers-search", Icon::StrokeSettings, app.layers.filter_open, "Filter layers by name").clicked() {
+        app.layers.layers_collapsed = false;
         if app.layers.filter_open {
             app.close_layer_filter();
         } else {
@@ -87,6 +125,9 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     }
     widgets::record(ui, "layers-search", fb);
     y += theme::LAYER_HEADER_HEIGHT;
+    if app.layers.layers_collapsed && !app.ui.dev_mode {
+        return;
+    }
     if app.layers.filter_open {
         let row = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(inner.width(), 32.0));
         crate::find::filter::show_field(app, ui, row);
@@ -97,23 +138,38 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     layers::show(app, ui, region);
 }
 
-fn section_title(ui: &Ui, row: Rect, title: &str) {
-    ui.painter().text(
-        Pos2::new(row.left() + theme::PANEL_PADDING_X, row.center().y),
-        Align2::LEFT_CENTER,
-        crate::i18n::tr(title),
-        theme::font_body_strong(),
-        theme::TEXT,
-    );
+fn section_toggle(ui: &mut Ui, row: Rect, title: &str, collapsed: &mut bool, actions_width: f32) {
+    let hit = Rect::from_min_max(row.min, Pos2::new(row.right() - actions_width, row.bottom()));
+    let response = ui.interact(hit, ui.id().with(("section-toggle", title)), Sense::click());
+    widgets::record(ui, &format!("section-toggle-{title}"), hit);
+    if response.clicked() {
+        *collapsed = !*collapsed;
+        ui.ctx().request_repaint();
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, !*collapsed, title));
+    let p = ui.painter();
+    if response.hovered() {
+        p.rect_filled(hit, 0.0, theme::BG_HOVER);
+    }
+    icons::paint(p, if *collapsed { Icon::ChevronRight } else { Icon::ChevronDown }, Pos2::new(row.left() + 16.0, row.center().y), 12.0, theme::ICON_SECONDARY);
+    p.text(Pos2::new(row.left() + 32.0, row.center().y), Align2::LEFT_CENTER, crate::i18n::tr(title), theme::font_body_strong(), theme::TEXT);
+}
+
+fn visible_pages(app: &App) -> Vec<a11y_doc::NodeId> {
+    let query = app.layers.page_query.trim().to_lowercase();
+    app.doc.pages.iter().copied().filter(|id| query.is_empty() || app.doc.get(*id).is_some_and(|n| n.name.to_lowercase().contains(&query))).collect()
 }
 
 fn pages_list(app: &mut App, ui: &mut Ui, list: Rect) {
-    let n = app.doc.pages.len();
+    let pages = visible_pages(app);
+    let n = pages.len();
     let content_h = n as f32 * theme::PAGE_ROW_HEIGHT;
     let mut scroll = app.layers.page_scroll;
     wheel_scroll(ui, list, &mut scroll, content_h);
     app.layers.page_scroll = scroll;
-    let pages = app.doc.pages.clone();
+    if pages.is_empty() {
+        ui.painter().text(list.center(), Align2::CENTER_CENTER, "No matching pages", egui::FontId::proportional(13.0), theme::TEXT_SECONDARY);
+    }
     clipped(ui, list, |ui| {
         let p = ui.painter().clone();
         for (i, pid) in pages.iter().enumerate() {
@@ -125,12 +181,13 @@ fn pages_list(app: &mut App, ui: &mut Ui, list: Rect) {
             if row.bottom() < list.top() || row.top() > list.bottom() {
                 continue;
             }
+            widgets::record(ui, &format!("page-row-{}", pid.0), row);
             let selected = *pid == app.page;
             let name = app.doc.get(*pid).map(|n| n.name.clone()).unwrap_or_default();
-            if app.layers.renaming_page == Some(*pid) {
+            if app.layers.renaming_page == Some(*pid) && !app.read_only() {
                 let id = ui.id().with(("page-rename", pid.0));
                 let txt_rect = Rect::from_min_max(row.min + Vec2::new(theme::PAGE_ROW_TEXT_PAD, 0.0), row.max);
-                p.rect_filled(row, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
+                p.rect_filled(row, 0.0, theme::BG_SECONDARY);
                 if !app.layers.rename_started {
                     ui.memory_mut(|m| m.request_focus(id));
                     app.layers.rename_started = true;
@@ -142,7 +199,9 @@ fn pages_list(app: &mut App, ui: &mut Ui, list: Rect) {
                     app.layers.rename_seen = true;
                 }
                 if let Some(new_name) = res {
-                    app.rename(*pid, &new_name);
+                    if !new_name.trim().is_empty() {
+                        app.rename(*pid, new_name.trim());
+                    }
                 }
                 if !focused && app.layers.rename_seen {
                     app.layers.renaming_page = None;
@@ -156,18 +215,18 @@ fn pages_list(app: &mut App, ui: &mut Ui, list: Rect) {
                 let at = ui.input(|i| i.pointer.interact_pos()).unwrap_or(row.left_bottom());
                 app.layers.page_menu = Some((*pid, at));
             }
-            if r.drag_started() {
+            if r.drag_started() && !app.read_only() && app.layers.page_query.trim().is_empty() {
                 app.layers.page_drag = Some(*pid);
             }
             if selected {
-                p.rect_filled(row, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
+                p.rect_filled(row, 0.0, theme::BG_SECONDARY);
             } else if r.hovered() && app.layers.page_drag.is_none() {
-                p.rect_filled(row, theme::cr(theme::RADIUS_MEDIUM), theme::BG_HOVER);
+                p.rect_filled(row, 0.0, theme::BG_HOVER);
             }
             let font = if selected { theme::font_body_strong() } else { theme::font_body() };
             let shown = widgets::elide(&p, &name, &font, row.width() - theme::PAGE_ROW_TEXT_PAD * 2.0);
             p.text(Pos2::new(row.left() + theme::PAGE_ROW_TEXT_PAD, row.center().y), Align2::LEFT_CENTER, shown, font, theme::TEXT);
-            if r.double_clicked() {
+            if r.double_clicked() && !app.read_only() {
                 app.layers.renaming_page = Some(*pid);
                 app.layers.rename_started = false;
             } else if r.clicked() && !selected {
@@ -185,7 +244,8 @@ fn page_drag(app: &mut App, ui: &mut Ui, list: Rect, scroll: f32) {
     let Some(dragged) = app.layers.page_drag else { return };
     let n = app.doc.pages.len();
     let (ptr, released) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_released()));
-    if let Some(pos) = ptr {
+    app.layers.page_drop = None;
+    if let Some(pos) = ptr.filter(|p| list.contains(*p)) {
         let slot = ((pos.y - list.top() + scroll) / theme::PAGE_ROW_HEIGHT).round().clamp(0.0, n as f32) as usize;
         app.layers.page_drop = Some(slot);
         let y = list.top() + slot as f32 * theme::PAGE_ROW_HEIGHT - scroll;
@@ -196,7 +256,7 @@ fn page_drag(app: &mut App, ui: &mut Ui, list: Rect, scroll: f32) {
         ui.painter().with_clip_rect(list).rect_filled(line, 0.0, theme::DROP_INDICATOR);
     }
     if released {
-        if let (Some(slot), Some(from)) = (app.layers.page_drop, app.doc.pages.iter().position(|p| *p == dragged)) {
+        if let (Some(slot), Some(from)) = (app.layers.page_drop.filter(|_| !app.read_only()), app.doc.pages.iter().position(|p| *p == dragged)) {
             app.move_page(dragged, if slot > from { slot - 1 } else { slot });
         }
         app.layers.page_drag = None;
@@ -204,14 +264,22 @@ fn page_drag(app: &mut App, ui: &mut Ui, list: Rect, scroll: f32) {
     }
 }
 
-/// Page row context menu: Rename, Duplicate, Delete.
+/// Page row commands, including explicit reordering and read-only states.
 fn page_menu(app: &mut App, ui: &mut Ui) {
     let Some((pid, at)) = app.layers.page_menu else { return };
     if !app.doc.pages.contains(&pid) {
         app.layers.page_menu = None;
         return;
     }
-    let items = [MenuItem::new("Rename"), MenuItem::new("Duplicate"), MenuItem::new("Delete").disabled(app.doc.pages.len() <= 1)];
+    let read_only = app.read_only();
+    let position = app.doc.pages.iter().position(|p| *p == pid).unwrap_or(0);
+    let items = [
+        MenuItem::new("Rename").disabled(read_only),
+        MenuItem::new("Duplicate").disabled(read_only),
+        MenuItem::new("Delete").disabled(read_only || app.doc.pages.len() <= 1).sep(),
+        MenuItem::new("Move up").disabled(read_only || position == 0),
+        MenuItem::new("Move down").disabled(read_only || position + 1 == app.doc.pages.len()),
+    ];
     match popup_menu(ui.ctx(), egui::Id::new("page-menu"), at, theme::PAGE_MENU_WIDTH, &items, None) {
         MenuResult::Picked(i) => {
             app.layers.page_menu = None;
@@ -223,6 +291,8 @@ fn page_menu(app: &mut App, ui: &mut Ui) {
                 1 => {
                     app.duplicate_page(pid);
                 }
+                3 => app.move_page(pid, position.saturating_sub(1)),
+                4 => app.move_page(pid, position + 1),
                 _ => {
                     app.delete_page(pid);
                 }

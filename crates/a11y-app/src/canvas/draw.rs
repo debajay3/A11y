@@ -92,7 +92,7 @@ pub fn overlays(app: &App, ui: &Ui, rect: ERect) {
     for (id, r) in label_rects(app, rect) {
         let Some(n) = app.doc.get(id) else { continue };
         let selected = app.is_selected(id);
-        let hovered = app.hover == Some(id) || app.hover_layer == Some(id);
+        let hovered = !app.ui.hide_hover_highlight && (app.hover == Some(id) || app.hover_layer == Some(id));
         let is_comp = matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_));
         // Main components always carry the purple label with a component icon.
         let col = if selected || hovered || is_comp { sel_color(app, id) } else { lab_col };
@@ -106,7 +106,7 @@ pub fn overlays(app: &App, ui: &Ui, rect: ERect) {
 
     // Hover outline.
     for h in [app.hover, app.hover_layer].into_iter().flatten() {
-        if !app.is_selected(h) && app.doc.get(h).is_some() {
+        if !app.ui.hide_hover_highlight && !app.is_selected(h) && app.doc.get(h).is_some() {
             outline(app, &p, rect, h, sel_color(app, h), theme::CANVAS_HOVER_WIDTH);
         }
     }

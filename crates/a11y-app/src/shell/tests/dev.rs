@@ -81,7 +81,7 @@ fn language_dropdown_switches_the_code_and_copy_reports() {
     for (i, lang) in Language::ALL.into_iter().enumerate() {
         let dd = s.rect_of("dev-lang");
         s.click(dd.center());
-        let y = dd.bottom() + 2.0 + theme::MENU_PADDING + i as f32 * 24.0 + 12.0;
+        let y = dd.bottom() + 2.0 + theme::MENU_PADDING + i as f32 * theme::MENU_ITEM_HEIGHT + theme::MENU_ITEM_HEIGHT / 2.0;
         s.click(Pos2::new(dd.center().x, y));
         assert_eq!(s.app().dev.lang, lang, "option {i}");
         frames(&mut s, 2);
