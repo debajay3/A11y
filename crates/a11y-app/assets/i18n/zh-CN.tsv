@@ -455,3 +455,27 @@ The image is placed in the middle of the view.	图像将放在视图中央。
 selected layers are sent as references.	个所选图层将作为参考图发送。
 Auto	自动
 Generating image…	正在生成图像…
+
+# Editor navigation and menu updates
+Cut	剪切
+Deselect all	取消全选
+Distribute horizontally	水平分布
+Distribute vertically	垂直分布
+Duplicate file	创建文件副本
+Flip horizontal	水平翻转
+Flip vertical	垂直翻转
+Highlight layers on hover	悬停时高亮图层
+Libraries…	资源库…
+Lock / unlock selection	锁定／解锁所选内容
+Move file…	移动文件…
+New board for widgets…	新建白板以使用小组件…
+Rename file	重命名文件
+Reset instance changes	重置实例更改
+Rotate 90° clockwise	顺时针旋转 90°
+Rotate 90° counterclockwise	逆时针旋转 90°
+Show / hide selection	显示／隐藏所选内容
+Show UI	显示界面
+Show sidebar	显示侧边栏
+Strikethrough	删除线
+Use as mask	用作蒙版
+This file is read-only	此文件为只读
