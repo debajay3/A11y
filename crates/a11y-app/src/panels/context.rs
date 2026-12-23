@@ -79,6 +79,12 @@ fn entries(app: &App) -> Vec<Entry> {
     if app.add_variant_source().is_some() {
         list.push(leaf(MenuItem::new("Add variant").sep(), Action::AddVariant));
     }
+    if let [one] = app.selection.as_slice() {
+        if app.doc.get(*one).is_some_and(|n| matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_))) {
+            let any = a11y_doc::usage_count(&app.doc, *one) > 0;
+            list.push(leaf(MenuItem::new("Select all instances").disabled(!any).sep(), Action::SelectInstances));
+        }
+    }
     if let Some((_, on)) = app.slot_target() {
         list.push(leaf(MenuItem::new(if on { "Remove slot" } else { "Convert to slot" }).sep(), Action::ToggleSlot));
     } else if app.can_wrap_in_slot() {

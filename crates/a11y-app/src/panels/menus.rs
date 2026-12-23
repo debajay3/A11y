@@ -15,6 +15,8 @@ use egui::{Align2, Context, Id, Key, Modifiers, Pos2, Rect, Sense, Vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    /// Select every instance of the selected main component or set.
+    SelectInstances,
     New,
     /// File -> New board.
     NewBoard,
@@ -241,6 +243,11 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
         }
         Action::ToggleSlot => app.toggle_slot(),
         Action::AddVariant => app.add_variant_to_selection(),
+        Action::SelectInstances => {
+            if let Some(id) = app.selection.first().copied() {
+                app.select_instances_of(id);
+            }
+        }
         Action::WrapInSlot => app.wrap_in_new_slot(),
         Action::ClearSlot => {
             if let Some(s) = app.selected_slot() {

@@ -504,3 +504,8 @@ Original size	原始尺寸
 Use Property=Value, Property=Value. Two variants can't have the same values.	请使用 属性=值, 属性=值 的格式。两个变体不能拥有相同的值。
 From this file	来自此文件
 Missing component	组件缺失
+No instances of this component	此组件没有实例
+Show instances	显示实例
+Select instance	选择实例
+Select instances	选择实例
+Select all instances	选择所有实例

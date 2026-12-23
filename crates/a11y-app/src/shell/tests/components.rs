@@ -1266,3 +1266,58 @@ fn renaming_property_1_in_a_variant_layer_renames_it_for_the_set() {
     names.sort();
     assert_eq!(names, vec!["ischecked=Frame 2".to_string(), "ischecked=false".to_string()]);
 }
+
+#[test]
+fn a_blocked_delete_offers_to_show_the_instances() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    let uses = a11y_doc::instances_of(&s.app().doc, main);
+    assert!(!uses.is_empty());
+    s.shell.app.selection = vec![main];
+    s.shell.app.delete_selection();
+    assert!(s.app().doc.get(main).is_some(), "the used main stays");
+    let action = s.app().toast.as_ref().and_then(|t| t.action);
+    assert_eq!(action, Some(crate::app::ToastAction::ShowInstances(main)));
+    // The toast button selects every instance (on its page) and zooms to them.
+    s.frame(vec![]);
+    s.click(s.rect_of("toast-action").center());
+    let mut sel = s.app().selection.clone();
+    sel.sort();
+    let mut want: Vec<NodeId> = uses.into_iter().filter(|i| s.app().doc.page_of(*i) == Some(s.app().page)).collect();
+    want.sort();
+    assert_eq!(sel, want);
+}
+
+#[test]
+fn select_instances_walks_through_pages_and_works_from_the_panel_and_menu() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    // Put one more instance on a second page.
+    let page2 = s.shell.app.doc.alloc_id();
+    let mut p = a11y_doc::Node::new(page2, NodeKind::Page { background: a11y_doc::Color::WHITE });
+    p.name = "Second".into();
+    s.shell.app.doc.nodes.insert(page2, p);
+    s.shell.app.doc.pages.push(page2);
+    let cmd = a11y_doc::create_instance(&mut s.shell.app.doc, main, page2, a11y_doc::Vec2::new(0.0, 0.0));
+    cmd.apply(&mut s.shell.app.doc).unwrap();
+    let pages = s.app().instances_by_page(main);
+    assert!(pages.len() >= 2);
+    let first_page = s.app().page;
+    s.shell.app.select_instances_of(main);
+    let p1 = s.app().page;
+    assert!(s.app().selection.iter().all(|i| s.app().doc.page_of(*i) == Some(p1)));
+    // Asked again: the next page with instances.
+    s.shell.app.select_instances_of(main);
+    assert_ne!(s.app().page, p1);
+    assert!(s.app().selection.iter().all(|i| s.app().doc.page_of(*i) == Some(s.app().page)));
+    // From the component panel: the protection note's link.
+    s.shell.app.go_to_main_component(main);
+    s.frame(vec![]);
+    s.frame(vec![]);
+    s.click(s.rect_of("select-instances").center());
+    assert!(s.app().selection.iter().all(|i| a11y_doc::instance_component(s.app().doc.get(*i).unwrap()) == Some(main)));
+    // From the right-click menu.
+    s.shell.app.go_to_main_component(main);
+    assert_eq!(crate::panels::context::is_disabled(s.app(), "Select all instances"), Some(false));
+    let _ = first_page;
+}

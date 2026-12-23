@@ -352,7 +352,14 @@ impl App {
             in_use = self.library_uses(&tops);
         }
         if !in_use.is_empty() {
-            self.show_toast(in_use_message(&self.doc, &tops, &in_use), true);
+            let msg = in_use_message(&self.doc, &tops, &in_use);
+            // Offer to locate the instances: the blocked set itself, else the first blocked main.
+            let target = tops.iter().copied().find(|t| matches!(self.doc.get(*t).map(|n| &n.kind), Some(NodeKind::ComponentSet(_))) && usage_count(&self.doc, *t) > 0)
+                .or_else(|| in_use.iter().map(|(c, _)| *c).find(|c| usage_count(&self.doc, *c) > 0));
+            match target {
+                Some(t) => self.show_toast_with(msg, true, crate::app::ToastAction::ShowInstances(t)),
+                None => self.show_toast(msg, true),
+            }
             return;
         }
         // Layers inside an instance belong to the main component: they cannot be removed

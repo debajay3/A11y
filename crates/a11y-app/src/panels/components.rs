@@ -71,7 +71,21 @@ fn protection_row(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
     let r = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W + 24.0, 18.0);
     widgets::record(ui, "protection-note", r);
     let h = dlg::info_row(ui, r, Icon::Info, theme::TEXT_SECONDARY, &what);
-    pane.y += h + 8.0;
+    pane.y += h + 4.0;
+    // Locate where it's used.
+    let link = pane.rect(theme::SECTION_CONTENT_X + 20.0, 0.0, 140.0, 18.0);
+    widgets::record(ui, "select-instances", link);
+    let resp = ui.interact(link, ui.id().with(("select-instances", id.0)), Sense::click());
+    let label = crate::i18n::tr(if uses == 1 { "Select instance" } else { "Select instances" });
+    let col = if resp.hovered() { theme::TEXT } else { theme::TEXT_BRAND };
+    ui.painter().text(link.left_center(), Align2::LEFT_CENTER, label, theme::font_small(), col);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        app.select_instances_of(id);
+    }
+    pane.y += 22.0;
 }
 
 // ---------------------------------------------------------------- instance

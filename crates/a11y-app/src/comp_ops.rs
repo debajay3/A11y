@@ -206,6 +206,65 @@ impl App {
         }
     }
 
+    /// Every instance of a main component, or of all variants of a set, grouped by page in
+    /// page order. Copies on the hidden library page are left out.
+    pub fn instances_by_page(&self, main: NodeId) -> Vec<(NodeId, Vec<NodeId>)> {
+        let mains = match self.doc.get(main).map(|n| &n.kind) {
+            Some(NodeKind::ComponentSet(_)) => components_of(&self.doc, main),
+            Some(NodeKind::Component(_)) => vec![main],
+            _ => Vec::new(),
+        };
+        let mut out: Vec<(NodeId, Vec<NodeId>)> = self.doc.pages.iter().map(|p| (*p, Vec::new())).collect();
+        for m in mains {
+            for inst in instances_of(&self.doc, m) {
+                let Some(page) = self.doc.page_of(inst) else { continue };
+                if let Some((_, list)) = out.iter_mut().find(|(p, _)| *p == page) {
+                    list.push(inst);
+                }
+            }
+        }
+        out.retain(|(_, l)| !l.is_empty());
+        out
+    }
+
+    /// Selects the instances of a main component (or set) and zooms to them. Starts on the
+    /// current page when it has some; asked again, moves on to the next page that has any.
+    pub fn select_instances_of(&mut self, main: NodeId) {
+        let pages = self.instances_by_page(main);
+        if pages.is_empty() {
+            self.show_toast("No instances of this component", false);
+            return;
+        }
+        let total: usize = pages.iter().map(|(_, l)| l.len()).sum();
+        let here = pages.iter().position(|(p, _)| *p == self.page);
+        let showing = here.is_some_and(|i| {
+            let mut a = pages[i].1.clone();
+            let mut b = self.selection.clone();
+            a.sort();
+            b.sort();
+            a == b
+        });
+        let i = match here {
+            Some(i) if showing => (i + 1) % pages.len(),
+            Some(i) => i,
+            None => 0,
+        };
+        let (page, list) = pages[i].clone();
+        if page != self.page {
+            self.switch_page(page);
+        }
+        self.selection = list.clone();
+        self.fit_selection();
+        let n = list.len();
+        let mut msg = format!("Selected {n} instance{}", if n == 1 { "" } else { "s" });
+        if pages.len() > 1 {
+            msg.push_str(&format!(" · {} of {total} on {} pages", n, pages.len()));
+            self.show_toast_with(msg, false, crate::app::ToastAction::ShowInstances(main));
+        } else {
+            self.show_toast(msg, false);
+        }
+    }
+
     /// Selects a main component, switching page if needed, and zooms to it.
     pub fn go_to_main_component(&mut self, comp: NodeId) {
         // Copies of library components live on the hidden library page.

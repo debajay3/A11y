@@ -136,6 +136,14 @@ pub struct Toast {
     pub text: String,
     pub until: f64,
     pub error: bool,
+    /// A button on the toast, e.g. "Show instances" when a used main can't be deleted.
+    pub action: Option<ToastAction>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ToastAction {
+    /// Select (and zoom to) the instances of this main component or component set.
+    ShowInstances(NodeId),
 }
 
 pub struct App {
@@ -318,7 +326,12 @@ impl App {
     }
 
     pub fn show_toast(&mut self, text: impl Into<String>, error: bool) {
-        self.toast = Some(Toast { text: text.into(), until: self.now + theme::TOAST_SECONDS, error });
+        self.toast = Some(Toast { text: text.into(), until: self.now + theme::TOAST_SECONDS, error, action: None });
+    }
+
+    /// A toast with a button (shown a little longer so there is time to click it).
+    pub fn show_toast_with(&mut self, text: impl Into<String>, error: bool, action: ToastAction) {
+        self.toast = Some(Toast { text: text.into(), until: self.now + theme::TOAST_SECONDS * 2.0, error, action: Some(action) });
     }
 
     /// Marks the document as modified so the canvas texture is re-rendered. Not for view

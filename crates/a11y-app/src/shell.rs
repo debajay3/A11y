@@ -695,7 +695,10 @@ impl Shell {
         let p = ui.painter();
         let font = theme::font_body();
         let text = crate::i18n::tr_text(&t.text);
-        let w = widgets::text_width(p, &text, &font) + 48.0;
+        let action = t.action;
+        let label = action.map(|_| crate::i18n::tr_text("Show instances"));
+        let btn_w = label.as_ref().map_or(0.0, |l| widgets::text_width(p, l, &font) + 24.0 + 8.0);
+        let w = widgets::text_width(p, &text, &font) + 48.0 + btn_w;
         let r = Rect::from_center_size(
             Pos2::new(screen.center().x, screen.bottom() - theme::TOAST_BOTTOM - theme::TOAST_HEIGHT / 2.0),
             Vec2::new(w, theme::TOAST_HEIGHT),
@@ -703,7 +706,20 @@ impl Shell {
         widgets::elevation_shadow(p, r, theme::TOAST_RADIUS);
         p.rect_filled(r, theme::cr(theme::TOAST_RADIUS), theme::BG_MENU);
         p.circle_filled(Pos2::new(r.left() + 16.0, r.center().y), 4.0, if t.error { theme::DANGER } else { theme::BG_BRAND });
-        p.text(Pos2::new(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, text, font, theme::TEXT);
+        p.text(Pos2::new(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, text, font.clone(), theme::TEXT);
+        if let (Some(action), Some(label)) = (action, label) {
+            let b = Rect::from_min_size(Pos2::new(r.right() - btn_w - 8.0, r.center().y - 14.0), Vec2::new(btn_w, 28.0));
+            widgets::record(ui, "toast-action", b);
+            let resp = ui.interact(b, ui.id().with("toast-action"), egui::Sense::click());
+            p.rect_filled(b, theme::cr(theme::RADIUS_MEDIUM), if resp.hovered() { theme::BG_TERTIARY } else { theme::BG_SECONDARY });
+            p.text(b.center(), Align2::CENTER_CENTER, label, font, theme::TEXT);
+            if resp.clicked() {
+                self.app.toast = None;
+                match action {
+                    crate::app::ToastAction::ShowInstances(main) => self.app.select_instances_of(main),
+                }
+            }
+        }
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
     }
 }
