@@ -287,6 +287,14 @@ fn on_press(app: &mut App, rect: ERect, inp: &Inp) {
             }
         }
     }
+    if inp.pressed && !inp.space {
+        if let Some((r, from)) = super::draw::add_variant_button(app, rect) {
+            if r.contains(pos) {
+                app.add_variant_from(from);
+                return;
+            }
+        }
+    }
     let deep = inp.mods.command;
     let target = if let Some(h) = handle_hit(app, rect, pos) {
         PressTarget::Handle(h)
@@ -876,6 +884,13 @@ fn on_double_click(app: &mut App, rect: ERect, inp: &Inp) {
         }
     }
     if let Some(id) = hit_under(app, page, true) {
+        // Like Figma, a double-click goes one level in: from the selected container to its
+        // child on the way to the layer under the pointer. Leaf actions (text editing, vector
+        // editing) start once the layer itself is selected.
+        if let Some(next) = step_in(app, id) {
+            app.select_only(next);
+            return;
+        }
         let is_text = matches!(app.doc.get(id).map(|n| &n.kind), Some(NodeKind::Text(_)));
         let board_kind = app.doc.get(id).map(|n| &n.kind);
         if is_text {
@@ -900,6 +915,23 @@ fn on_double_click(app: &mut App, rect: ERect, inp: &Inp) {
         } else {
             app.select_only(id);
         }
+    }
+}
+
+/// The child of the single selected layer that leads to `deepest` (the layer under the
+/// pointer), when the selection is one of its ancestors.
+fn step_in(app: &App, deepest: NodeId) -> Option<NodeId> {
+    let [cur] = app.selection.as_slice() else { return None };
+    if *cur == deepest {
+        return None;
+    }
+    let mut id = deepest;
+    loop {
+        let p = app.doc.get(id)?.parent?;
+        if p == *cur {
+            return Some(id);
+        }
+        id = p;
     }
 }
 

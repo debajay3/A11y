@@ -455,3 +455,16 @@ The image is placed in the middle of the view.	图像将放在视图中央。
 selected layers are sent as references.	个所选图层将作为参考图发送。
 Auto	自动
 Generating image…	正在生成图像…
+Created component	已创建组件
+Create component set	创建组件集
+Create multiple components	创建多个组件
+Quick insert component	快速插入组件
+Slot removed	已移除插槽
+Converted to slot	已转换为插槽
+Slot contents deleted	已删除插槽内容
+Slot reset	已重置插槽
+Each variant needs a unique combination of values	每个变体都需要唯一的值组合
+A property with this name already exists	已存在同名属性
+Names can't contain = or ,	名称不能包含 = 或 ,
+Instances have custom content in this slot. Click delete again to remove the slot property.	实例在此插槽中有自定义内容。再次点击删除以移除插槽属性。
+Changes pushed to main component	已将更改推送到主组件

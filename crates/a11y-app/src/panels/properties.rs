@@ -243,6 +243,7 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
     scrollbar(ui, region, scroll, end);
     picker_popup(app, ui, region);
     super::effects::popover_ui(app, ui, region);
+    super::comp_dialogs::show(app, ui, region);
 }
 
 // ---------------------------------------------------------------- no selection
@@ -310,7 +311,13 @@ fn page_section(app: &mut App, ui: &mut Ui, pane: &mut Pane) {
         }
         app.edit_nodes(&[page], |n| n.kind = NodeKind::Page { background: Color { a, ..bg } });
     }
-    pane.y += theme::PAGE_FIELD_DY + theme::FIELD_HEIGHT + theme::PAGE_BOTTOM_PAD;
+    pane.y += theme::PAGE_FIELD_DY + theme::FIELD_HEIGHT + 8.0;
+    let hidden_in_export = app.doc.get(app.page).is_some_and(|n| n.fill_hidden_in_export);
+    if let Some(v) = checkbox(ui, pane, "page-in-export", "Show in exports", !hidden_in_export) {
+        let page = app.page;
+        app.edit_nodes(&[page], |n| n.fill_hidden_in_export = !v);
+    }
+    pane.y += theme::PAGE_BOTTOM_PAD - 8.0;
     section_sep(ui, pane, false);
 }
 
@@ -322,7 +329,9 @@ fn styles_section(app: &mut App, ui: &mut Ui, pane: &mut Pane) {
         pane.y += theme::STYLES_BOTTOM_PAD;
     }
     section_sep(ui, pane, false);
-    title(ui, pane, "Export", Some(Icon::Plus), true);
+    // Nothing selected: Export works on the whole page (Figma "Export <page>").
+    let page = app.page;
+    pane.y += super::export::section(app, ui, pane.x0, pane.oy + pane.y, &[page]);
     section_sep(ui, pane, false);
 }
 
@@ -489,7 +498,36 @@ fn selection_colors_section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[
         return;
     }
     section_sep(ui, pane, false);
+    // Figma: collapsed to a few swatches and "+N" in the title; the title opens the list.
+    let open_id = egui::Id::new("selection-colors-open");
+    let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(cols.len() <= 3);
+    let head = pane.rect(0.0, 0.0, theme::RIGHT_PANEL_WIDTH - 1.0, theme::SECTION_TITLE_HEIGHT);
+    widgets::record(ui, "selection-colors", head);
+    let resp = ui.interact(head, ui.id().with("selection-colors-head"), Sense::click());
+    if !open {
+        let shown = cols.len().min(3);
+        let more = cols.len() - shown;
+        let right = head.left() + theme::SECTION_TRAILING_X + theme::PANEL_ACTION_BUTTON;
+        let mut x = right - if more > 0 { 28.0 } else { 0.0 } - shown as f32 * 24.0;
+        for c in cols.iter().take(shown) {
+            let sw = Rect::from_center_size(Pos2::new(x + 10.0, head.center().y), Vec2::splat(18.0));
+            widgets::swatch(ui.painter(), sw, to_c32(*c, 1.0));
+            x += 24.0;
+        }
+        if more > 0 {
+            ui.painter().text(Pos2::new(right, head.center().y), Align2::RIGHT_CENTER, format!("+{more}"), theme::font_body(), theme::TEXT_SECONDARY);
+        }
+    }
+    if open && cols.len() > 3 {
+        icons::paint(ui.painter(), Icon::ChevronDown, Pos2::new(head.left() + 8.0, head.center().y), 10.0, theme::ICON_SECONDARY);
+    }
     title(ui, pane, "Selection colors", None, false);
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(open_id, !open));
+    }
+    if !open {
+        return;
+    }
     for (i, c) in cols.iter().enumerate() {
         let sw = pane.rect(theme::SWATCH_ROW_X, 4.0, theme::SWATCH_SIZE, theme::SWATCH_SIZE);
         let hex_r = pane.rect(theme::SWATCH_ROW_X + theme::SWATCH_SIZE + 8.0, 0.0, 96.0, theme::FIELD_HEIGHT);
@@ -523,12 +561,77 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
 
     // ---- header: name + quick toggles
     pane.y += theme::RIGHT_SELECTION_HEADER_Y - theme::RIGHT_CONTENT_TOP;
-    let name_r = pane.rect(theme::RIGHT_NAME_FIELD_X - 1.0, 0.0, theme::RIGHT_NAME_FIELD_W, theme::FIELD_HEIGHT);
+    let is_main = !multi && matches!(n0.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_));
+    let is_inst = !multi && matches!(n0.kind, NodeKind::Instance { .. }) && is_top_instance(&n0);
+    // A nested instance inside a main component gets "Apply instance swap property".
+    let nested_inst = !multi && matches!(n0.kind, NodeKind::Instance { .. }) && super::components::layer_owner(&app.doc, sel[0]).is_some();
+    // Header actions, as in Figma: component actions for components and instances, mask for
+    // other layers, and "More" (the layer's context menu) last. Visibility moved to the
+    // Appearance title.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Hdr {
+        Create,
+        FrameSel,
+        ConvertSlot,
+        ApplySwap,
+        Mask,
+        MultiEdit,
+        AddVariant,
+        Configure,
+        GoToMain,
+        Reset,
+        More,
+    }
+    let mut btns: Vec<(Hdr, Icon, &str, bool)> = Vec::new();
+    let inside_main = !multi && !is_main && !nested_inst && super::components::layer_owner(&app.doc, sel[0]).is_some();
+    let is_section = !multi && matches!(n0.kind, NodeKind::Section);
+    let is_frameish = matches!(n0.kind, NodeKind::Frame(_) | NodeKind::Group | NodeKind::Section);
+    if is_main {
+        if app.multi_edit_available() {
+            btns.push((Hdr::MultiEdit, Icon::MultiEdit, "Multi-edit variants (Q)", app.ui.multi_edit));
+        }
+        let tip = if app.add_variant_source().is_some() { "Add variant" } else { "Create component set" };
+        btns.push((Hdr::AddVariant, Icon::AddVariant, tip, false));
+        let config_open = matches!(app.ui.comp_dialog.as_ref().map(|d| &d.kind), Some(super::comp_dialogs::Kind::Config { .. }));
+        btns.push((Hdr::Configure, Icon::StrokeSettings, "Component configuration", config_open));
+    } else if is_inst {
+        btns.push((Hdr::GoToMain, Icon::Component, "Go to main component", false));
+        btns.push((Hdr::Reset, Icon::Reset, "Reset all changes", false));
+    } else if nested_inst {
+        btns.push((Hdr::ApplySwap, Icon::SwapProp, "Apply instance swap property", false));
+        if app.multi_edit_available() {
+            btns.push((Hdr::MultiEdit, Icon::MultiEdit, "Multi-edit variants (Q)", app.ui.multi_edit));
+        }
+    } else if inside_main {
+        // A layer inside a main component (Figma): frame it, multi-edit, convert to slot.
+        btns.push((Hdr::FrameSel, Icon::FrameSel, "Frame selection (Ctrl+Alt+G)", false));
+        if app.multi_edit_available() {
+            btns.push((Hdr::MultiEdit, Icon::MultiEdit, "Multi-edit variants (Q)", app.ui.multi_edit));
+        }
+        if let Some((_, on)) = app.slot_target() {
+            btns.push((Hdr::ConvertSlot, Icon::Radius, if on { "Remove slot" } else { "Convert to slot (Ctrl+Shift+S)" }, on));
+        }
+    } else if is_section {
+        // Sections only offer the layer menu.
+    } else {
+        btns.push((Hdr::Create, Icon::Component, "Create component", false));
+        if !is_frameish || multi {
+            btns.push((Hdr::Mask, Icon::Mask, "Use as mask", n0.is_mask));
+        }
+    }
+    btns.push((Hdr::More, Icon::More, "More", false));
+    // Buttons right-aligned on the 28px grid; the split "Create component" also has a chevron.
+    let n_btn = btns.len();
+    let slot_x = |i: usize| theme::RIGHT_NAME_ACTION_X[2] - 28.0 * (n_btn - 1 - i) as f32;
+    let split = btns.first().is_some_and(|b| b.0 == Hdr::Create);
+    let first_x = slot_x(0) - if split { theme::SPLIT_CHEVRON_W + 4.0 } else { 0.0 };
+    let name_w = (first_x - theme::RIGHT_NAME_FIELD_X - 8.0).min(theme::RIGHT_NAME_FIELD_W);
+    let name_r = pane.rect(theme::RIGHT_NAME_FIELD_X - 1.0, 0.0, name_w, theme::FIELD_HEIGHT);
     if multi {
         ui.painter().text(
             Pos2::new(name_r.left() + 8.0, name_r.center().y),
             Align2::LEFT_CENTER,
-            format!("{} layers", sel.len()),
+            format!("{} selected", sel.len()),
             theme::font_large(),
             theme::TEXT,
         );
@@ -539,29 +642,97 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
             ui.painter().rect_stroke(name_r, theme::cr(theme::RADIUS_MEDIUM), Stroke::new(1.0, col), StrokeKind::Inside);
         }
         let comp = matches!(n0.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_) | NodeKind::Instance { .. }) || n0.component.source.is_some();
-        if let Some(s) = field::edit_text(ui, name_r, id, &n0.name, theme::font_large(), if comp { theme::TEXT_COMPONENT } else { theme::TEXT }, 8.0) {
+        if is_frameish && !comp {
+            // Figma shows the layer type here ("Frame ⌄"): switch between Frame, Group and Section.
+            kind_switcher(app, ui, name_r, sel[0], &n0);
+        } else if let Some(s) = field::edit_text(ui, name_r, id, &n0.name, theme::font_large(), if comp { theme::TEXT_COMPONENT } else { theme::TEXT }, 8.0) {
             app.rename(sel[0], &s);
         }
     }
-    let btns = [
-        (Icon::Mask, "Use as mask", n0.is_mask),
-        (if n0.locked { Icon::Lock } else { Icon::Unlock }, "Lock", n0.locked),
-        (if n0.visible { Icon::Eye } else { Icon::EyeOff }, "Hide / show", !n0.visible),
-    ];
-    for (i, (icon, tip, on)) in btns.iter().enumerate() {
-        let r = pane.rect(theme::RIGHT_NAME_ACTION_X[i] - 1.0, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+    for (i, (what, icon, tip, on)) in btns.iter().enumerate() {
+        let shift = if split && i == 0 { theme::SPLIT_CHEVRON_W + 4.0 } else { 0.0 };
+        let r = pane.rect(slot_x(i) - 1.0 - shift, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+        if *what == Hdr::Create {
+            let cr =
+                pane.rect(slot_x(0) - 1.0 - 4.0 + theme::PANEL_ACTION_BUTTON - theme::SPLIT_CHEVRON_W, 0.0, theme::SPLIT_CHEVRON_W, theme::PANEL_ACTION_BUTTON);
+            create_component_menu(app, ui, cr, r);
+        }
+        widgets::record(ui, &format!("hdr:{tip}"), r);
+        if *what == Hdr::ApplySwap {
+            super::components::apply_prop_button(app, ui, r, sel[0], OverrideField::MainComponent);
+            continue;
+        }
         if widgets::icon_button(ui, r, ("hdr", i), *icon, *on, tip).clicked() {
-            match i {
-                0 => app.edit_nodes(sel, |n| n.is_mask = !on),
-                1 => app.edit_nodes(sel, |n| n.locked = !on),
-                _ => app.edit_nodes(sel, |n| n.visible = !n.visible),
+            match what {
+                Hdr::Create => app.create_single_component(),
+                Hdr::FrameSel => app.group_selection(true),
+                Hdr::ConvertSlot => app.toggle_slot(),
+                Hdr::ApplySwap => {}
+                Hdr::Mask => app.edit_nodes(sel, |n| n.is_mask = !on),
+                Hdr::MultiEdit => app.toggle_multi_edit(),
+                Hdr::AddVariant => {
+                    if app.add_variant_source().is_some() {
+                        app.add_variant_to_selection();
+                    } else {
+                        app.combine_selection_as_variants();
+                    }
+                }
+                Hdr::Configure => {
+                    let open = matches!(app.ui.comp_dialog.as_ref().map(|d| &d.kind), Some(super::comp_dialogs::Kind::Config { .. }));
+                    app.ui.comp_dialog = if open {
+                        None
+                    } else {
+                        let c = app.doc.get(sel[0]).map(|n| n.component.clone()).unwrap_or_default();
+                        Some(super::comp_dialogs::Dialog::new(
+                            r,
+                            super::comp_dialogs::Kind::Config { comp: sel[0], description: c.description, link: c.doc_link, fresh: true },
+                        ))
+                    };
+                }
+                Hdr::GoToMain => app.go_to_main_with_return(),
+                Hdr::Reset => app.reset_selection(),
+                // An instance's ⋯ is Figma's instance menu; other layers get the layer menu.
+                Hdr::More if is_inst => app.ui.inst_menu = if app.ui.inst_menu.is_some() { None } else { Some(r) },
+                Hdr::More => app.ui.ctx_menu = Some(r.left_bottom()),
             }
         }
     }
+    // Several main components selected: Figma's full-width "Combine as variants".
+    if multi && sel.iter().all(|id| app.doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Component(_)) && set_of_variant(&app.doc, *id).is_none())) {
+        pane.y += theme::FIELD_HEIGHT + 8.0;
+        let r = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W + 24.0, theme::FIELD_HEIGHT + 4.0);
+        widgets::record(ui, "combine-as-variants", r);
+        let resp = ui.interact(r, ui.id().with("combine-as-variants"), Sense::click());
+        let p = ui.painter();
+        p.rect_stroke(
+            r,
+            theme::cr(theme::RADIUS_MEDIUM),
+            Stroke::new(1.0, if resp.hovered() { theme::BORDER_STRONG.gamma_multiply(0.4) } else { theme::BORDER }),
+            StrokeKind::Inside,
+        );
+        p.text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Combine as variants"), theme::font_body(), theme::TEXT);
+        if resp.clicked() {
+            app.combine_selection_as_variants();
+        }
+        pane.y += 4.0;
+    }
     pane.y += theme::FIELD_HEIGHT + 8.0;
-    section_sep(ui, pane, false);
+    // A main component's Properties sit in the header block, as in Figma.
+    if !is_main {
+        section_sep(ui, pane, false);
+    } else {
+        pane.y -= 8.0;
+    }
     if !multi {
         super::components::sections(app, ui, pane, sel[0]);
+    }
+    // Instances keep their source design (component spec 03/04): styles are shown but
+    // disabled; inner layers also keep their position and size. Slot content stays free.
+    let linked = |n: &Node| is_linked(n) && !in_slot(&app.doc, n.id);
+    let style_lock = sel.iter().any(|id| app.doc.get(*id).is_some_and(linked));
+    let inner_lock = sel.iter().any(|id| app.doc.get(*id).is_some_and(|n| crate::ops::is_protected_layer(&app.doc, n)));
+    if style_lock {
+        sublabel(ui, pane, "Styles are set by the main component. Edit text and icons here.");
     }
     // ---- Vertex: shown while the vector is in point editing mode
     if !multi && app.canvas.vedit.as_ref().is_some_and(|v| v.id == sel[0]) {
@@ -569,172 +740,345 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     }
 
     // ---- Position
-    title(ui, pane, "Position", None, false);
-    sublabel(ui, pane, "Alignment");
-    let h = [Icon::AlignLeft, Icon::AlignHCenter, Icon::AlignRight];
-    let v = [Icon::AlignTop, Icon::AlignVCenter, Icon::AlignBottom];
-    if let Some(i) = segmented(ui, pane, theme::SECTION_CONTENT_X, "alignh", &h, None) {
-        app.align([Align::Left, Align::HCenter, Align::Right][i]);
-    }
-    if let Some(i) = segmented(ui, pane, theme::SECTION_CONTENT_X + 3.0 * theme::SEGMENT_W + theme::SEGMENT_GROUP_GAP, "alignv", &v, None) {
-        app.align([Align::Top, Align::VCenter, Align::Bottom][i]);
-    }
-    let dist_r = pane.rect(theme::DISTRIBUTE_BTN_X, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
-    widgets::record(ui, "distribute", dist_r);
-    if widgets::icon_button(ui, dist_r, "distribute", Icon::Distribute, false, "Distribute spacing").clicked() {
-        app.distribute_selection();
-    }
-    row_end(pane);
-    sublabel(ui, pane, "Position");
-    let xs = common(app, sel, |n| n.transform.tx);
-    let ys = common(app, sel, |n| n.transform.ty);
-    if let Some(x) = field::num_field(ui, pane.col(0, 0.0), "x", Prefix::Text("X"), xs, "") {
-        app.edit_nodes(sel, |n| n.transform.tx = x);
-    }
-    if let Some(y) = field::num_field(ui, pane.col(1, 0.0), "y", Prefix::Text("Y"), ys, "") {
-        app.edit_nodes(sel, |n| n.transform.ty = y);
-    }
-    row_end(pane);
-    sublabel(ui, pane, "Rotation");
-    let rot = common(app, sel, |n| (-n.transform.rotation_rad().to_degrees() * 100.0).round() / 100.0);
-    if let Some(deg) = field::num_field(ui, pane.col(0, 0.0), "rot", Prefix::Icon(Icon::Rotation), rot, "°") {
-        if multi {
-            // A group rotates as one body around its bounding-box centre.
-            app.rotate_selection(-(deg - rot.unwrap_or(0.0)).to_radians());
-        } else {
-            let rad = -deg.to_radians();
-            app.edit_nodes(sel, |n| n.transform = crate::canvas::handles::rotate_about_center(&n.transform, n.size, rad));
+    ui.scope(|ui| {
+        if inner_lock {
+            ui.disable();
         }
-    }
-    for i in 0..3 {
-        widgets::record(ui, &format!("xform:{i}"), pane.rect(theme::FIELD_COL_X[1] + i as f32 * theme::SEGMENT_W, 0.0, theme::SEGMENT_W, theme::FIELD_HEIGHT));
-    }
-    if let Some(i) = segmented(ui, pane, theme::FIELD_COL_X[1], "xform", &[Icon::Rotate90, Icon::FlipH, Icon::FlipV], None) {
-        match i {
-            0 => app.rotate_selection(-std::f32::consts::FRAC_PI_2),
-            1 => app.flip_selection(true),
-            _ => app.flip_selection(false),
-        }
-    }
-    row_end(pane);
-    pane.y += 4.0;
-
-    let al_frame = is_frame && !multi && n0.kind.frame_props().map(|f| f.auto_layout.is_some()).unwrap_or(false);
-
-    // ---- Auto layout (carries the dimensions of auto-layout frames)
-    if is_frame && !multi {
-        section_sep(ui, pane, false);
-        let al = n0.kind.frame_props().and_then(|f| f.auto_layout);
-        if title(ui, pane, "Auto layout", Some(if al.is_some() { Icon::Minus } else { Icon::Plus }), al.is_none()) {
-            app.toggle_auto_layout();
-        }
-        if let Some(a) = al {
-            auto_layout_ui(app, ui, pane, sel, a, &n0, parent_al);
-        }
-    }
-
-    // ---- Layout: dimensions, resizing and constraints of everything else
-    if !al_frame {
-        section_sep(ui, pane, false);
-        title(ui, pane, "Layout", None, false);
-        dimensions_ui(app, ui, pane, sel, is_line);
-        if parent_al || is_text {
-            resizing_ui(app, ui, pane, sel, &n0);
-        }
-        if parent_frame && !parent_al && !multi {
-            sublabel(ui, pane, "Constraints");
-            let hn = ["Left", "Right", "Left & Right", "Center", "Scale"].map(String::from);
-            let vn = ["Top", "Bottom", "Top & Bottom", "Center", "Scale"].map(String::from);
-            let order = [Constraint::Min, Constraint::Max, Constraint::Stretch, Constraint::Center, Constraint::Scale];
-            let hi = order.iter().position(|c| *c == n0.constraints.horizontal).unwrap_or(0);
-            let vi = order.iter().position(|c| *c == n0.constraints.vertical).unwrap_or(0);
-            if let Some(i) = dropdown(ui, pane.col(0, 0.0), "con-h", &hn[hi], &hn) {
-                app.edit_nodes(sel, |n| n.constraints.horizontal = order[i]);
+        let cons_r = pane.rect(theme::SECTION_TRAILING_X, 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+        title(ui, pane, "Position", None, false);
+        // Constraints (child of a frame without auto layout) open from the title, as in Figma.
+        let cons_id = egui::Id::new("position-constraints-open");
+        let cons_open = ui.data(|d| d.get_temp::<bool>(cons_id)).unwrap_or(false);
+        let absolute = n0.layout_child.absolute;
+        if parent_al && !multi {
+            // Child of auto layout: "Absolute position" (ignore auto layout), as in Figma.
+            widgets::record(ui, "position-absolute", cons_r);
+            if widgets::icon_button(ui, cons_r, "position-absolute", Icon::Pin, absolute, "Absolute position").clicked() {
+                app.edit_nodes(sel, |n| n.layout_child.absolute = !absolute);
             }
-            if let Some(i) = dropdown(ui, pane.col(1, 0.0), "con-v", &vn[vi], &vn) {
-                app.edit_nodes(sel, |n| n.constraints.vertical = order[i]);
+        }
+        let has_cons = parent_frame && (!parent_al || absolute) && !multi;
+        if has_cons && !parent_al {
+            widgets::record(ui, "position-constraints", cons_r);
+            if widgets::icon_button(ui, cons_r, "position-constraints", Icon::Frame, cons_open, "Constraints").clicked() {
+                ui.data_mut(|d| d.insert_temp(cons_id, !cons_open));
+            }
+        }
+        sublabel(ui, pane, "Alignment");
+        let h = [Icon::AlignLeft, Icon::AlignHCenter, Icon::AlignRight];
+        let v = [Icon::AlignTop, Icon::AlignVCenter, Icon::AlignBottom];
+        if let Some(i) = segmented(ui, pane, theme::SECTION_CONTENT_X, "alignh", &h, None) {
+            app.align([Align::Left, Align::HCenter, Align::Right][i]);
+        }
+        if let Some(i) = segmented(ui, pane, theme::SECTION_CONTENT_X + 3.0 * theme::SEGMENT_W + theme::SEGMENT_GROUP_GAP, "alignv", &v, None) {
+            app.align([Align::Top, Align::VCenter, Align::Bottom][i]);
+        }
+        let dist_r = pane.rect(theme::DISTRIBUTE_BTN_X, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+        widgets::record(ui, "distribute", dist_r);
+        if widgets::icon_button(ui, dist_r, "distribute", Icon::Distribute, false, "Distribute spacing").clicked() {
+            app.distribute_selection();
+        }
+        row_end(pane);
+        sublabel(ui, pane, "Position");
+        let xs = common(app, sel, |n| n.transform.tx);
+        let ys = common(app, sel, |n| n.transform.ty);
+        if let Some(x) = field::num_field(ui, pane.col(0, 0.0), "x", Prefix::Text("X"), xs, "") {
+            app.edit_nodes(sel, |n| n.transform.tx = x);
+        }
+        if let Some(y) = field::num_field(ui, pane.col(1, 0.0), "y", Prefix::Text("Y"), ys, "") {
+            app.edit_nodes(sel, |n| n.transform.ty = y);
+        }
+        row_end(pane);
+        if has_cons && (cons_open || parent_al) {
+            constraints_ui(app, ui, pane, sel, &n0);
+        }
+        if matches!(n0.kind, NodeKind::Section) {
+            pane.y += 4.0;
+            return;
+        }
+        sublabel(ui, pane, "Rotation");
+        let rot = common(app, sel, |n| (-n.transform.rotation_rad().to_degrees() * 100.0).round() / 100.0);
+        if let Some(deg) = field::num_field(ui, pane.col(0, 0.0), "rot", Prefix::Icon(Icon::Rotation), rot, "°") {
+            if multi {
+                // A group rotates as one body around its bounding-box centre.
+                app.rotate_selection(-(deg - rot.unwrap_or(0.0)).to_radians());
+            } else {
+                let rad = -deg.to_radians();
+                app.edit_nodes(sel, |n| n.transform = crate::canvas::handles::rotate_about_center(&n.transform, n.size, rad));
+            }
+        }
+        for i in 0..3 {
+            widgets::record(
+                ui,
+                &format!("xform:{i}"),
+                pane.rect(theme::FIELD_COL_X[1] + i as f32 * theme::SEGMENT_W, 0.0, theme::SEGMENT_W, theme::FIELD_HEIGHT),
+            );
+        }
+        if let Some(i) = segmented(ui, pane, theme::FIELD_COL_X[1], "xform", &[Icon::Rotate90, Icon::FlipH, Icon::FlipV], None) {
+            match i {
+                0 => app.rotate_selection(-std::f32::consts::FRAC_PI_2),
+                1 => app.flip_selection(true),
+                _ => app.flip_selection(false),
+            }
+        }
+        row_end(pane);
+        pane.y += 4.0;
+    });
+
+    // ---- Layout (Figma UI3). Frames: "Layout" (Resize to fit, Add auto layout) or "Auto
+    // layout" (its toggle) with Flow, Dimensions / Resizing, alignment grid + Gap, Padding and
+    // Clip content. Sections: dimensions only. Several layers or a component set: Spacing.
+    let is_section = matches!(n0.kind, NodeKind::Section);
+    let is_set = !multi && matches!(n0.kind, NodeKind::ComponentSet(_));
+    if is_frame && !multi {
+        let al = n0.kind.frame_props().and_then(|f| f.auto_layout);
+        section_sep(ui, pane, false);
+        let t1 = pane.rect(theme::SECTION_TRAILING_X - theme::PANEL_ACTION_BUTTON - 4.0, 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+        let t2 = pane.rect(theme::SECTION_TRAILING_X, 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+        title(ui, pane, if al.is_some() { "Auto layout" } else { "Layout" }, None, false);
+        ui.scope(|ui| {
+            if inner_lock || style_lock {
+                ui.disable();
+            }
+            if al.is_some() {
+                widgets::record(ui, "layout-al-toggle", t2);
+                if widgets::icon_button(ui, t2, "layout-al-toggle", Icon::AutoLayout, true, "Remove auto layout").clicked() {
+                    app.set_flow(0);
+                }
+            } else {
+                widgets::record(ui, "layout-fit", t1);
+                if widgets::icon_button(ui, t1, "layout-fit", Icon::ResizeToFit, false, "Resize to fit").clicked() {
+                    app.resize_to_fit(sel[0]);
+                }
+                widgets::record(ui, "layout-al-add", t2);
+                if widgets::icon_button(ui, t2, "layout-al-add", Icon::AutoLayout, false, "Add auto layout (Shift+A)").clicked() {
+                    app.toggle_auto_layout();
+                }
+            }
+        });
+        ui.scope(|ui| {
+            if style_lock {
+                ui.disable();
+            }
+            sublabel(ui, pane, "Flow");
+            let cur = match al {
+                None => 0,
+                Some(a) if a.wrap => 3,
+                Some(a) if a.direction == LayoutDirection::Vertical => 1,
+                Some(_) => 2,
+            };
+            let flows = [Icon::FlowFree, Icon::DirVertical, Icon::DirHorizontal, Icon::Wrap];
+            for (i, tip) in ["flow:free", "flow:vertical", "flow:horizontal", "flow:grid"].iter().enumerate() {
+                widgets::record(ui, tip, pane.rect(theme::SECTION_CONTENT_X + i as f32 * theme::SEGMENT_W, 0.0, theme::SEGMENT_W, theme::FIELD_HEIGHT));
+            }
+            if let Some(i) = segmented(ui, pane, theme::SECTION_CONTENT_X, "flow", &flows, Some(cur)) {
+                if i != cur {
+                    app.set_flow(i);
+                }
+            }
+            // Wrap: horizontal auto layout continues on new rows.
+            if let Some(a) = al.filter(|a| a.direction == LayoutDirection::Horizontal) {
+                let w = pane.rect(theme::SECTION_TRAILING_X, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+                widgets::record(ui, "flow-wrap", w);
+                if widgets::icon_button(ui, w, "flow-wrap", Icon::WrapToggle, a.wrap, "Wrap").clicked() {
+                    app.set_flow(if a.wrap { 2 } else { 3 });
+                }
             }
             row_end(pane);
-        }
+        });
+        ui.scope(|ui| {
+            if inner_lock {
+                ui.disable();
+            }
+            if al.is_some() || parent_al {
+                al_resizing_ui(app, ui, pane, sel, &n0);
+            } else {
+                dimensions_ui(app, ui, pane, sel, false);
+            }
+        });
+        ui.scope(|ui| {
+            if style_lock {
+                ui.disable();
+            }
+            if let Some(a) = al {
+                auto_layout_ui(app, ui, pane, sel, a);
+            } else if is_set {
+                spacing_ui(app, ui, pane, &n0.children.clone(), Some(sel[0]));
+            }
+            let clip = n0.kind.frame_props().map(|f| f.clips_content).unwrap_or(false);
+            if let Some(v) = checkbox(ui, pane, "clip", "Clip content", clip) {
+                app.edit_nodes(sel, |n| {
+                    if let Some(f) = n.kind.frame_props_mut() {
+                        f.clips_content = v;
+                    }
+                });
+            }
+        });
         pane.y += 4.0;
+    }
+
+    // ---- Layout: dimensions and resizing of everything else (several layers: Spacing too)
+    if !is_frame || multi {
+        ui.scope(|ui| {
+            if inner_lock {
+                ui.disable();
+            }
+            section_sep(ui, pane, false);
+            let fit = pane.rect(theme::SECTION_TRAILING_X, 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+            title(ui, pane, "Layout", None, false);
+            if is_section || (multi && sel.iter().all(|id| app.doc.get(*id).is_some_and(|n| n.kind.frame_props().is_some()))) {
+                widgets::record(ui, "layout-fit", fit);
+                if widgets::icon_button(ui, fit, "layout-fit", Icon::ResizeToFit, false, "Resize to fit").clicked() {
+                    for id in sel.iter().copied() {
+                        app.resize_to_fit(id);
+                    }
+                }
+            }
+            if parent_al || (is_text && !multi) {
+                al_resizing_ui(app, ui, pane, sel, &n0);
+            } else {
+                dimensions_ui(app, ui, pane, sel, is_line);
+            }
+            if multi {
+                spacing_ui(app, ui, pane, sel, None);
+            }
+            pane.y += 4.0;
+        });
     }
 
     // ---- Typography
-    if let NodeKind::Text(t) = &n0.kind {
-        section_sep(ui, pane, false);
-        title(ui, pane, "Typography", None, false);
-        super::typography::section(app, ui, pane, sel, t);
-        pane.y += 4.0;
-    }
-
-    // ---- Appearance
-    section_sep(ui, pane, false);
-    title(ui, pane, "Appearance", None, false);
-    let op = common(app, sel, |n| (n.opacity * 100.0).round());
-    let op_r = pane.col(0, 0.0);
-    if let Some(v) = var_bind::numeric(app, ui, op_r, sel, &["opacity"], |ui| field::num_field(ui, op_r, "opacity", Prefix::Icon(Icon::Opacity), op, "%")) {
-        let o = (v / 100.0).clamp(0.0, 1.0);
-        app.edit_nodes(sel, |n| n.opacity = o);
-    }
-    let has_radius = !matches!(n0.kind, NodeKind::Text(_) | NodeKind::Line | NodeKind::Group | NodeKind::Vector { .. });
-    if has_radius {
-        let rad = common(app, sel, |n| n.corner_radii[0]);
-        let rad_r = pane.col(1, 0.0);
-        let radius_keys = ["topLeftRadius", "topRightRadius", "bottomRightRadius", "bottomLeftRadius"];
-        if let Some(v) = var_bind::numeric(app, ui, rad_r, sel, &radius_keys, |ui| field::num_field(ui, rad_r, "radius", Prefix::Icon(Icon::Radius), rad, "")) {
-            let v = v.max(0.0);
-            app.edit_nodes(sel, |n| n.corner_radii = [v; 4]);
+    ui.scope(|ui| {
+        if style_lock {
+            ui.disable();
         }
-    }
-    row_end(pane);
-    if is_frame {
-        let clip = n0.kind.frame_props().map(|f| f.clips_content).unwrap_or(false);
-        if let Some(v) = checkbox(ui, pane, "clip", "Clip content", clip) {
-            app.edit_nodes(sel, |n| {
-                if let Some(f) = n.kind.frame_props_mut() {
-                    f.clips_content = v;
+        if let NodeKind::Text(t) = &n0.kind {
+            section_sep(ui, pane, false);
+            title(ui, pane, "Typography", None, false);
+            super::typography::section(app, ui, pane, sel, t);
+            pane.y += 4.0;
+        }
+
+        // ---- Appearance (Figma): visibility and blend mode in the title, captioned Opacity and
+        // Corner radius fields, and a button that opens the four corners separately.
+        section_sep(ui, pane, false);
+        let eye = pane.rect(theme::SECTION_TRAILING_X - theme::PANEL_ACTION_BUTTON - 4.0, 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+        let blend = pane.rect(theme::SECTION_TRAILING_X, 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+        title(ui, pane, "Appearance", None, false);
+        widgets::record(ui, "appearance-visible", eye);
+        if widgets::icon_button(ui, eye, "appearance-visible", if n0.visible { Icon::Eye } else { Icon::EyeOff }, !n0.visible, "Hide / show").clicked() {
+            app.toggle_visible_many(sel);
+        }
+        widgets::record(ui, "appearance-blend", blend);
+        blend_menu(app, ui, blend, sel, n0.blend);
+        // Layer inside a main component: "Apply variable/property" for visibility (Boolean).
+        if !multi && super::components::layer_owner(&app.doc, sel[0]).is_some() {
+            let link = pane.rect(
+                theme::SECTION_TRAILING_X - 2.0 * (theme::PANEL_ACTION_BUTTON + 4.0),
+                8.0 - theme::SECTION_TITLE_HEIGHT,
+                theme::PANEL_ACTION_BUTTON,
+                theme::PANEL_ACTION_BUTTON,
+            );
+            super::components::apply_prop_button(app, ui, link, sel[0], OverrideField::Visible);
+        }
+        let has_radius = !matches!(n0.kind, NodeKind::Text(_) | NodeKind::Line | NodeKind::Group | NodeKind::Vector { .. });
+        if has_radius {
+            // Second caption on the same line as "Opacity", over the radius column.
+            let r = pane.rect(theme::FIELD_COL_X[1], 0.0, theme::SECTION_CONTENT_W, theme::SUBLABEL_HEIGHT);
+            ui.painter().text(
+                Pos2::new(r.left(), r.center().y),
+                Align2::LEFT_CENTER,
+                crate::i18n::tr("Corner radius"),
+                theme::font_small_medium(),
+                theme::TEXT_SECONDARY,
+            );
+        }
+        sublabel(ui, pane, "Opacity");
+        let op = common(app, sel, |n| (n.opacity * 100.0).round());
+        let op_r = pane.col(0, 0.0);
+        if let Some(v) = var_bind::numeric(app, ui, op_r, sel, &["opacity"], |ui| field::num_field(ui, op_r, "opacity", Prefix::Icon(Icon::Opacity), op, "%")) {
+            let o = (v / 100.0).clamp(0.0, 1.0);
+            app.edit_nodes(sel, |n| n.opacity = o);
+        }
+        let corners_id = egui::Id::new("appearance-corners-open");
+        let corners_open = ui.data(|d| d.get_temp::<bool>(corners_id)).unwrap_or(false);
+        if has_radius {
+            let rad = common(app, sel, |n| n.corner_radii[0]);
+            let rad_r = pane.col(1, 0.0);
+            let radius_keys = ["topLeftRadius", "topRightRadius", "bottomRightRadius", "bottomLeftRadius"];
+            if let Some(v) =
+                var_bind::numeric(app, ui, rad_r, sel, &radius_keys, |ui| field::num_field(ui, rad_r, "radius", Prefix::Icon(Icon::Radius), rad, ""))
+            {
+                let v = v.max(0.0);
+                app.edit_nodes(sel, |n| n.corner_radii = [v; 4]);
+            }
+            let cb = pane.rect(theme::SECTION_TRAILING_X, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+            widgets::record(ui, "appearance-corners", cb);
+            if widgets::icon_button(ui, cb, "appearance-corners", Icon::Corners, corners_open, "Individual corners").clicked() {
+                ui.data_mut(|d| d.insert_temp(corners_id, !corners_open));
+            }
+        }
+        row_end(pane);
+        if has_radius && corners_open {
+            for (row, pair) in [[(0usize, "TL"), (1, "TR")], [(3, "BL"), (2, "BR")]].iter().enumerate() {
+                for (col, (k, label)) in pair.iter().enumerate() {
+                    let r = pane.col(col, 0.0);
+                    let v = common(app, sel, |n| n.corner_radii[*k]);
+                    if let Some(v) = field::num_field(ui, r, ("corner", row, col), Prefix::Text(label), v, "") {
+                        let v = v.max(0.0);
+                        let k = *k;
+                        app.edit_nodes(sel, |n| n.corner_radii[k] = v);
+                    }
                 }
-            });
+                row_end(pane);
+            }
         }
-    }
-    if is_frame {
-        var_bind::mode_rows(app, ui, pane, sel);
-    }
-    pane.y += 4.0;
+        if is_frame {
+            var_bind::mode_rows(app, ui, pane, sel);
+        }
+        pane.y += 4.0;
 
-    // ---- Fill
-    if matches!(n0.kind, NodeKind::Text(_)) {
-        // Text colour lives in the text style, not in `Node::fills`.
+        // ---- Fill
+        if matches!(n0.kind, NodeKind::Text(_)) {
+            // Text colour lives in the text style, not in `Node::fills`.
+            section_sep(ui, pane, false);
+            title(ui, pane, "Fill", None, false);
+            super::typography::fill_section(app, ui, pane, sel);
+        } else if !is_line {
+            section_sep(ui, pane, false);
+            if paint_title(app, ui, pane, sel, "Fill", false, n0.fills.is_empty()) {
+                let paint = Paint::solid(Color::from_hex(&format!("{:06X}", theme::DEFAULT_SHAPE_FILL)).unwrap_or(Color::WHITE));
+                app.edit_nodes(sel, |n| n.fills.push(paint.clone()));
+            }
+            paint_rows(app, ui, pane, sel, &n0.fills, false);
+            if !n0.fills.is_empty() && is_frame && !multi && !matches!(n0.kind, NodeKind::ComponentSet(_)) {
+                // Figma: a frame's fill can be left out of exports.
+                if let Some(v) = checkbox(ui, pane, "fill-in-export", "Show in exports", !n0.fill_hidden_in_export) {
+                    app.edit_nodes(sel, |n| n.fill_hidden_in_export = !v);
+                }
+            }
+            if !n0.fills.is_empty() {
+                // 16px under the last row (8 of it came with the row).
+                pane.y += 8.0;
+            }
+        }
+
+        // ---- Stroke
         section_sep(ui, pane, false);
-        title(ui, pane, "Fill", None, false);
-        super::typography::fill_section(app, ui, pane, sel);
-    } else if !is_line {
-        section_sep(ui, pane, false);
-        if paint_title(app, ui, pane, sel, "Fill", false, n0.fills.is_empty()) {
-            let paint = Paint::solid(Color::from_hex(&format!("{:06X}", theme::DEFAULT_SHAPE_FILL)).unwrap_or(Color::WHITE));
-            app.edit_nodes(sel, |n| n.fills.push(paint.clone()));
-        }
-        paint_rows(app, ui, pane, sel, &n0.fills, false);
-        if !n0.fills.is_empty() {
-            // 16px under the last row (8 of it came with the row).
-            pane.y += 8.0;
-        }
-    }
+        super::stroke::section(app, ui, pane, sel, &n0);
 
-    // ---- Stroke
-    section_sep(ui, pane, false);
-    super::stroke::section(app, ui, pane, sel, &n0);
-
-    // ---- Effects
-    section_sep(ui, pane, false);
-    super::effects::section(app, ui, pane, sel, &n0.effects);
-
-    // ---- Layout guide (frames)
-    if is_frame && !multi {
-        if let Some(fp) = n0.kind.frame_props() {
-            super::layoutguide::section(app, ui, pane, sel, &fp.grids);
+        // ---- Effects (sections have none in Figma)
+        if !matches!(n0.kind, NodeKind::Section) {
+            section_sep(ui, pane, false);
+            super::effects::section(app, ui, pane, sel, &n0.effects);
         }
-    }
+
+        // ---- Layout guide (frames)
+        if is_frame && !multi {
+            if let Some(fp) = n0.kind.frame_props() {
+                super::layoutguide::section(app, ui, pane, sel, &fp.grids);
+            }
+        }
+    });
 
     // ---- Selection colors / Styles
     selection_colors_section(app, ui, pane, sel);
@@ -747,6 +1091,148 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     // ---- Export
     section_sep(ui, pane, false);
     pane.y += super::export::section(app, ui, pane.x0, pane.oy + pane.y, sel);
+}
+
+fn constraints_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], n0: &Node) {
+    sublabel(ui, pane, "Constraints");
+    let hn = ["Left", "Right", "Left & Right", "Center", "Scale"].map(String::from);
+    let vn = ["Top", "Bottom", "Top & Bottom", "Center", "Scale"].map(String::from);
+    let order = [Constraint::Min, Constraint::Max, Constraint::Stretch, Constraint::Center, Constraint::Scale];
+    let hi = order.iter().position(|c| *c == n0.constraints.horizontal).unwrap_or(0);
+    let vi = order.iter().position(|c| *c == n0.constraints.vertical).unwrap_or(0);
+    if let Some(i) = dropdown(ui, pane.col(0, 0.0), "con-h", &hn[hi], &hn) {
+        app.edit_nodes(sel, |n| n.constraints.horizontal = order[i]);
+    }
+    if let Some(i) = dropdown(ui, pane.col(1, 0.0), "con-v", &vn[vi], &vn) {
+        app.edit_nodes(sel, |n| n.constraints.vertical = order[i]);
+    }
+    row_end(pane);
+}
+
+/// "Frame ⌄" / "Group ⌄" / "Section ⌄" in the header: converts the layer's type in place.
+fn kind_switcher(app: &mut App, ui: &mut Ui, r: Rect, id: NodeId, n0: &Node) {
+    use crate::widgets::menu::{popup_menu, MenuItem, MenuResult};
+    let label = match n0.kind {
+        NodeKind::Section => "Section",
+        NodeKind::Group => "Group",
+        _ => "Frame",
+    };
+    let mid = egui::Id::new("hdr-kind-menu");
+    let open = ui.data(|d| d.get_temp::<bool>(mid)).unwrap_or(false);
+    let font = theme::font_large();
+    let tw = widgets::text_width(ui.painter(), label, &font);
+    let hit = Rect::from_min_size(r.min, Vec2::new((tw + 36.0).min(r.width()), r.height()));
+    widgets::record(ui, "hdr-kind", hit);
+    let resp = ui.interact(hit, ui.id().with("hdr-kind"), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() || open {
+        p.rect_filled(hit, theme::cr(theme::RADIUS_MEDIUM), theme::BG_HOVER);
+    }
+    p.text(Pos2::new(hit.left() + 8.0, hit.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), font, theme::TEXT);
+    icons::paint(p, Icon::ChevronDown, Pos2::new(hit.left() + 8.0 + tw + 12.0, hit.center().y), 12.0, theme::ICON_SECONDARY);
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(mid, !open));
+    }
+    if !open {
+        return;
+    }
+    let top_level = n0.parent.is_some_and(|p| app.doc.pages.contains(&p));
+    let items = [
+        MenuItem::new("Frame").checked(matches!(n0.kind, NodeKind::Frame(_))),
+        MenuItem::new("Group").checked(matches!(n0.kind, NodeKind::Group)).disabled(n0.children.is_empty()),
+        MenuItem::new("Section").checked(matches!(n0.kind, NodeKind::Section)).disabled(!top_level),
+    ];
+    match popup_menu(ui.ctx(), mid.with("popup"), hit.left_bottom() + Vec2::new(0.0, 2.0), 160.0, &items, Some(hit)) {
+        MenuResult::Picked(i) => {
+            ui.data_mut(|d| d.insert_temp(mid, false));
+            app.convert_layer_kind(id, i);
+        }
+        MenuResult::Closed => {
+            ui.data_mut(|d| d.insert_temp(mid, false));
+        }
+        MenuResult::Open => {}
+    }
+}
+
+/// Chevron of the header's split "Create component" button: Figma's three ways to turn the
+/// selection into components.
+fn create_component_menu(app: &mut App, ui: &mut Ui, chevron: Rect, button: Rect) {
+    use crate::widgets::menu::{popup_menu, MenuItem, MenuResult};
+    let id = egui::Id::new("hdr-create-component-menu");
+    let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    widgets::record(ui, "hdr:Create component menu", chevron);
+    if widgets::icon_button(ui, chevron, "hdr-create-chevron", Icon::ChevronDown, open, "More component options").clicked() {
+        ui.data_mut(|d| d.insert_temp(id, !open));
+    }
+    if !open {
+        return;
+    }
+    let several = app.top_selection().len() > 1;
+    let items = [
+        MenuItem::new("Create component").icon(Icon::Component).shortcut("Ctrl+Alt+K"),
+        MenuItem::new("Create multiple components").icon(Icon::Component).disabled(!several),
+        MenuItem::new("Create component set").icon(Icon::Radius),
+    ];
+    let anchor = button.union(chevron);
+    match popup_menu(ui.ctx(), id.with("popup"), anchor.left_bottom() + Vec2::new(-150.0, 4.0), 240.0, &items, Some(anchor)) {
+        MenuResult::Picked(i) => {
+            ui.data_mut(|d| d.insert_temp(id, false));
+            match i {
+                0 => app.create_single_component(),
+                1 => app.create_component(),
+                _ => app.combine_selection_as_variants(),
+            }
+        }
+        MenuResult::Closed => {
+            ui.data_mut(|d| d.insert_temp(id, false));
+        }
+        MenuResult::Open => {}
+    }
+}
+
+/// Layer blend mode, from the drop icon in the Appearance title.
+fn blend_menu(app: &mut App, ui: &mut Ui, rect: Rect, sel: &[NodeId], cur: a11y_doc::BlendMode) {
+    use a11y_doc::BlendMode as B;
+    const MODES: [(B, &str); 17] = [
+        (B::PassThrough, "Pass through"),
+        (B::Normal, "Normal"),
+        (B::Darken, "Darken"),
+        (B::Multiply, "Multiply"),
+        (B::ColorBurn, "Color burn"),
+        (B::Lighten, "Lighten"),
+        (B::Screen, "Screen"),
+        (B::ColorDodge, "Color dodge"),
+        (B::Overlay, "Overlay"),
+        (B::SoftLight, "Soft light"),
+        (B::HardLight, "Hard light"),
+        (B::Difference, "Difference"),
+        (B::Exclusion, "Exclusion"),
+        (B::Hue, "Hue"),
+        (B::Saturation, "Saturation"),
+        (B::Color, "Color"),
+        (B::Luminosity, "Luminosity"),
+    ];
+    let id = egui::Id::new("appearance-blend-menu");
+    let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let custom = !matches!(cur, B::Normal | B::PassThrough);
+    if widgets::icon_button(ui, rect, "appearance-blend", Icon::Blend, open || custom, "Blend mode").clicked() {
+        ui.data_mut(|d| d.insert_temp(id, !open));
+    }
+    if !open {
+        return;
+    }
+    let items: Vec<crate::widgets::menu::MenuItem> = MODES.iter().map(|(m, l)| crate::widgets::menu::MenuItem::new(*l).checked(*m == cur)).collect();
+    match crate::widgets::menu::popup_menu(ui.ctx(), id.with("popup"), rect.left_bottom() + Vec2::new(-120.0, 2.0), 150.0, &items, Some(rect)) {
+        crate::widgets::menu::MenuResult::Picked(i) => {
+            ui.data_mut(|d| d.insert_temp(id, false));
+            let m = MODES[i].0;
+            app.edit_nodes(sel, |n| n.blend = m);
+        }
+        crate::widgets::menu::MenuResult::Closed => {
+            ui.data_mut(|d| d.insert_temp(id, false));
+        }
+        crate::widgets::menu::MenuResult::Open => {}
+    }
 }
 
 fn sizing_of(n: &Node, horizontal: bool) -> Sizing {
@@ -817,110 +1303,356 @@ fn dimensions_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], is
     let (wr, hr) = (pane.col(0, 0.0), pane.col(1, 0.0));
     let w_new = var_bind::numeric(app, ui, wr, sel, &["width"], |ui| field::num_field(ui, wr, "w", Prefix::Text("W"), ws, ""));
     let h_new = if is_line { None } else { var_bind::numeric(app, ui, hr, sel, &["height"], |ui| field::num_field(ui, hr, "h", Prefix::Text("H"), hs, "")) };
-    if w_new.is_some() || h_new.is_some() {
-        resize_selection(app, sel, w_new, h_new);
-    }
+    resize_keeping_ratio(app, sel, w_new, h_new);
+    proportions_button(app, ui, pane, sel);
     row_end(pane);
 }
 
-fn resizing_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], n0: &Node) {
+/// "Constrain proportions" toggle at the end of the size row.
+fn proportions_button(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
+    let on = sel.iter().all(|id| app.doc.get(*id).is_some_and(|n| n.constrain_proportions));
+    let r = pane.rect(theme::SECTION_TRAILING_X, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+    widgets::record(ui, "size-proportions", r);
+    if widgets::icon_button(ui, r, "size-proportions", Icon::Proportions, on, "Constrain proportions").clicked() {
+        app.edit_nodes(sel, |n| n.constrain_proportions = !on);
+    }
+}
+
+/// Applies a typed width / height; with "Constrain proportions" the other side follows.
+fn resize_keeping_ratio(app: &mut App, sel: &[NodeId], w: Option<f32>, h: Option<f32>) {
+    if w.is_none() && h.is_none() {
+        return;
+    }
+    let locked = sel.iter().all(|id| app.doc.get(*id).is_some_and(|n| n.constrain_proportions));
+    if locked && sel.len() == 1 {
+        if let Some(n) = app.doc.get(sel[0]) {
+            let (ow, oh) = (n.size.x.max(0.01), n.size.y.max(0.01));
+            let (w2, h2) = match (w, h) {
+                (Some(w), _) => (Some(w), Some(oh * w / ow)),
+                (None, Some(h)) => (Some(ow * h / oh), Some(h)),
+                _ => (None, None),
+            };
+            resize_selection(app, sel, w2, h2);
+            return;
+        }
+    }
+    resize_selection(app, sel, w, h);
+}
+
+/// Auto layout "Resizing": W and H fields, each with its Fixed / Hug / Fill choice inside.
+fn al_resizing_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], n0: &Node) {
     sublabel(ui, pane, "Resizing");
-    let opts = ["Fixed", "Hug", "Fill"].map(String::from);
+    let opts = ["Fixed width", "Hug contents", "Fill container"];
+    let short = ["", "Hug", "Fill"];
     let order = [Sizing::Fixed, Sizing::Hug, Sizing::Fill];
-    let (hs, vs) = (sizing_of(n0, true), sizing_of(n0, false));
-    if let Some(i) = dropdown(ui, pane.col(0, 0.0), "rs-h", &format!("W: {}", opts[order.iter().position(|s| *s == hs).unwrap_or(0)]), &opts) {
-        set_sizing(app, sel, true, order[i]);
+    let can_hug = n0.kind.frame_props().and_then(|f| f.auto_layout).is_some() || matches!(n0.kind, NodeKind::Text(_));
+    let parent_al = n0.parent.and_then(|p| app.doc.get(p)).and_then(|p| p.kind.frame_props()).is_some_and(|f| f.auto_layout.is_some());
+    let mut w_new = None;
+    let mut h_new = None;
+    for (col, horizontal) in [(0usize, true), (1, false)] {
+        let full = pane.col(col, 0.0);
+        let s = sizing_of(n0, horizontal);
+        let si = order.iter().position(|x| *x == s).unwrap_or(0);
+        // The sizing mode reads after the number ("48 Hug"); the chevron opens the choices.
+        let tag_w = 18.0;
+        let num_r = Rect::from_min_max(full.min, Pos2::new(full.right() - tag_w, full.bottom()));
+        let tag_r = Rect::from_min_max(Pos2::new(full.right() - tag_w, full.top()), full.max);
+        let (key, pre) = if horizontal { ("w", "W") } else { ("h", "H") };
+        let v = common(app, sel, |n| if horizontal { n.size.x } else { n.size.y });
+        ui.painter().rect_filled(full, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
+        let suffix = if si == 0 { String::new() } else { format!(" {}", short[si]) };
+        if let Some(x) = field::num_field(ui, num_r, key, Prefix::Text(pre), v, &suffix) {
+            if horizontal {
+                w_new = Some(x);
+            } else {
+                h_new = Some(x);
+            }
+        }
+        let mut items: Vec<String> = Vec::new();
+        let mut map: Vec<usize> = Vec::new();
+        for (i, o) in opts.iter().enumerate() {
+            if (i == 1 && !can_hug) || (i == 2 && !parent_al) {
+                continue;
+            }
+            items.push((*o).to_string());
+            map.push(i);
+        }
+        // Min / max (Figma: "Add min width…", "Add max width…", or remove them).
+        let lc = n0.layout_child;
+        let (mn, mx) = if horizontal { (lc.min_w, lc.max_w) } else { (lc.min_h, lc.max_h) };
+        let dim = if horizontal { "width" } else { "height" };
+        items.push(if mn.is_some() { format!("Remove min {dim}") } else { format!("Add min {dim}") });
+        map.push(10);
+        items.push(if mx.is_some() { format!("Remove max {dim}") } else { format!("Add max {dim}") });
+        map.push(11);
+        widgets::record(ui, &format!("resizing:{key}"), tag_r);
+        if let Some(i) = crate::widgets::menu::dropdown_icon(ui, tag_r, ("rs", key), Icon::ChevronDown, &items) {
+            let size = if horizontal { n0.size.x } else { n0.size.y };
+            match map[i] {
+                10 => app.edit_nodes(sel, |n| {
+                    let v = if mn.is_some() { None } else { Some(size) };
+                    if horizontal {
+                        n.layout_child.min_w = v;
+                    } else {
+                        n.layout_child.min_h = v;
+                    }
+                }),
+                11 => app.edit_nodes(sel, |n| {
+                    let v = if mx.is_some() { None } else { Some(size) };
+                    if horizontal {
+                        n.layout_child.max_w = v;
+                    } else {
+                        n.layout_child.max_h = v;
+                    }
+                }),
+                k => set_sizing(app, sel, horizontal, order[k]),
+            }
+        }
     }
-    if let Some(i) = dropdown(ui, pane.col(1, 0.0), "rs-v", &format!("H: {}", opts[order.iter().position(|s| *s == vs).unwrap_or(0)]), &opts) {
-        set_sizing(app, sel, false, order[i]);
+    resize_keeping_ratio(app, sel, w_new, h_new);
+    proportions_button(app, ui, pane, sel);
+    row_end(pane);
+    min_max_rows(app, ui, pane, sel, n0);
+}
+
+/// Min / max width and height fields, shown once one is set (Figma).
+fn min_max_rows(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], n0: &Node) {
+    let lc = n0.layout_child;
+    type MinMaxRow<'a> = (&'a str, &'a str, Option<f32>, Option<f32>, bool);
+    let rows: [MinMaxRow; 2] = [("Min W", "Max W", lc.min_w, lc.max_w, true), ("Min H", "Max H", lc.min_h, lc.max_h, false)];
+    for (lmin, lmax, mn, mx, horizontal) in rows {
+        if mn.is_none() && mx.is_none() {
+            continue;
+        }
+        for (col, (label, v, is_min)) in [(lmin, mn, true), (lmax, mx, false)].into_iter().enumerate() {
+            let Some(v) = v else { continue };
+            let r = pane.col(col, 0.0);
+            let key = label.to_lowercase().replace(' ', "-");
+            widgets::record(ui, &key, r);
+            if let Some(x) = field::num_field(ui, r, key.as_str(), Prefix::Text(label), Some(v), "") {
+                let x = x.max(0.0);
+                app.edit_nodes(sel, |n| {
+                    let lc = &mut n.layout_child;
+                    match (horizontal, is_min) {
+                        (true, true) => lc.min_w = Some(x),
+                        (true, false) => lc.max_w = Some(x),
+                        (false, true) => lc.min_h = Some(x),
+                        (false, false) => lc.max_h = Some(x),
+                    }
+                });
+            }
+        }
+        row_end(pane);
+    }
+}
+
+#[allow(dead_code)]
+fn resizing_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], n0: &Node) {
+    al_resizing_ui(app, ui, pane, sel, n0);
+}
+
+/// "Spacing" between several layers (or a component set's variants): the common gap along the
+/// axis they are spread on; typing a value respaces them evenly.
+fn spacing_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, items: &[NodeId], container: Option<NodeId>) {
+    let rects: Vec<(NodeId, a11y_doc::Rect)> =
+        items.iter().filter(|id| app.doc.get(**id).is_some()).map(|id| (*id, crate::util::world_aabb(&app.doc, *id))).collect();
+    if rects.len() < 2 {
+        return;
+    }
+    let spread = |f: &dyn Fn(&a11y_doc::Rect) -> f32| {
+        let v: Vec<f32> = rects.iter().map(|r| f(&r.1)).collect();
+        v.iter().cloned().fold(f32::MIN, f32::max) - v.iter().cloned().fold(f32::MAX, f32::min)
+    };
+    let horizontal = spread(&|r| r.x + r.w / 2.0) > spread(&|r| r.y + r.h / 2.0);
+    let mut ordered = rects.clone();
+    ordered.sort_by(|a, b| {
+        let (ka, kb) = if horizontal { (a.1.x, b.1.x) } else { (a.1.y, b.1.y) };
+        ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let gaps: Vec<f32> = ordered.windows(2).map(|w| if horizontal { w[1].1.x - (w[0].1.x + w[0].1.w) } else { w[1].1.y - (w[0].1.y + w[0].1.h) }).collect();
+    let g0 = (gaps[0] * 10.0).round() / 10.0;
+    let same = gaps.iter().all(|g| ((g * 10.0).round() / 10.0 - g0).abs() < 0.05);
+    sublabel(ui, pane, "Spacing");
+    let r = pane.col(0, 0.0);
+    widgets::record(ui, "spacing", r);
+    if let Some(v) = field::num_field(ui, r, "spacing", Prefix::Icon(if horizontal { Icon::Spacing } else { Icon::PaddingV }), same.then_some(g0), "") {
+        let mut pos = if horizontal { ordered[0].1.x + ordered[0].1.w } else { ordered[0].1.y + ordered[0].1.h };
+        let mut moves: Vec<(NodeId, f32)> = Vec::new();
+        for (id, rr) in ordered.iter().skip(1) {
+            let d = if horizontal { pos + v - rr.x } else { pos + v - rr.y };
+            moves.push((*id, d));
+            pos += v + if horizontal { rr.w } else { rr.h };
+        }
+        let ids: Vec<NodeId> = moves.iter().map(|m| m.0).collect();
+        app.edit_nodes(&ids, |n| {
+            let d = moves.iter().find(|m| m.0 == n.id).map(|m| m.1).unwrap_or(0.0);
+            if horizontal {
+                n.transform.tx += d;
+            } else {
+                n.transform.ty += d;
+            }
+        });
+        if let Some(c) = container {
+            app.resize_to_fit(c);
+        }
     }
     row_end(pane);
 }
 
-fn auto_layout_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], a: AutoLayout, n0: &Node, parent_al: bool) {
-    sublabel(ui, pane, "Flow");
-    let dir_sel = if a.wrap {
-        2
-    } else if a.direction == LayoutDirection::Horizontal {
-        0
-    } else {
-        1
-    };
-    if let Some(i) = segmented(ui, pane, theme::SECTION_CONTENT_X, "al-dir", &[Icon::DirHorizontal, Icon::DirVertical, Icon::Wrap], Some(dir_sel)) {
-        update_al(app, sel, |al| match i {
-            0 => {
-                al.direction = LayoutDirection::Horizontal;
-                al.wrap = false;
-            }
-            1 => {
-                al.direction = LayoutDirection::Vertical;
-                al.wrap = false;
-            }
-            _ => {
-                al.wrap = true;
-                al.primary_sizing = Sizing::Fixed;
-            }
-        });
+fn auto_layout_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], a: AutoLayout) {
+    // Alignment (3x3 grid, left column) next to Gap (right column), as in Figma.
+    let al_r = pane.col(0, 0.0);
+    let grid = Rect::from_min_size(al_r.min, Vec2::new(al_r.width(), 3.0 * 20.0 + 4.0));
+    {
+        let r = pane.rect(theme::FIELD_COL_X[1], 0.0, theme::SECTION_CONTENT_W, theme::SUBLABEL_HEIGHT);
+        ui.painter().text(Pos2::new(r.left(), r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Gap"), theme::font_small_medium(), theme::TEXT_SECONDARY);
     }
-    let gap_r = pane.col(1, 0.0);
-    if let Some(v) = var_bind::numeric(app, ui, gap_r, sel, &["itemSpacing"], |ui| {
-        field::num_field(ui, gap_r, "al-gap", Prefix::Icon(Icon::Spacing), Some(a.item_spacing), "")
-    }) {
-        update_al(app, sel, |al| al.item_spacing = v);
-    }
-    row_end(pane);
-    dimensions_ui(app, ui, pane, sel, false);
-    let _ = parent_al;
-    resizing_ui(app, ui, pane, sel, n0);
-    sublabel(ui, pane, "Padding");
-    let ph = a.padding[1].max(a.padding[3]);
-    let pv = a.padding[0].max(a.padding[2]);
-    let ph_r = pane.col(0, 0.0);
-    if let Some(v) = var_bind::numeric(app, ui, ph_r, sel, &["paddingLeft", "paddingRight"], |ui| {
-        field::num_field(ui, ph_r, "al-ph", Prefix::Icon(Icon::PaddingH), Some(ph), "")
-    }) {
-        update_al(app, sel, |al| {
-            al.padding[1] = v;
-            al.padding[3] = v;
-        });
-    }
-    let pv_r = pane.col(1, 0.0);
-    if let Some(v) = var_bind::numeric(app, ui, pv_r, sel, &["paddingTop", "paddingBottom"], |ui| {
-        field::num_field(ui, pv_r, "al-pv", Prefix::Icon(Icon::PaddingV), Some(pv), "")
-    }) {
-        update_al(app, sel, |al| {
-            al.padding[0] = v;
-            al.padding[2] = v;
-        });
-    }
-    row_end(pane);
     sublabel(ui, pane, "Alignment");
-    let pi = match a.primary_align {
-        LayoutAlign::Start | LayoutAlign::Baseline => 0,
-        LayoutAlign::Center => 1,
-        LayoutAlign::End => 2,
-        LayoutAlign::SpaceBetween => 3,
-    };
-    let ci = match a.counter_align {
+    let grid = grid.translate(Vec2::new(0.0, pane.oy + pane.y - grid.top()));
+    ui.painter().rect_filled(grid, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
+    let vertical = a.direction == LayoutDirection::Vertical;
+    let main_i = match a.primary_align {
         LayoutAlign::Center => 1,
         LayoutAlign::End => 2,
         _ => 0,
     };
-    let al_icons = [Icon::AlignLeft, Icon::AlignHCenter, Icon::AlignRight];
-    if let Some(i) = segmented(ui, pane, theme::SECTION_CONTENT_X, "al-main", &al_icons, Some(pi.min(2))) {
-        update_al(app, sel, |al| al.primary_align = [LayoutAlign::Start, LayoutAlign::Center, LayoutAlign::End][i]);
+    let cross_i = match a.counter_align {
+        LayoutAlign::Center => 1,
+        LayoutAlign::End => 2,
+        _ => 0,
+    };
+    let (sel_col, sel_row) = if vertical { (cross_i, main_i) } else { (main_i, cross_i) };
+    let cw = (grid.width() - 4.0) / 3.0;
+    for row in 0..3 {
+        for col in 0..3 {
+            let c = Rect::from_min_size(Pos2::new(grid.left() + 2.0 + col as f32 * cw, grid.top() + 2.0 + row as f32 * 20.0), Vec2::new(cw, 20.0));
+            widgets::record(ui, &format!("al-align:{row}{col}"), c);
+            let resp = ui.interact(c, ui.id().with(("al-cell", row, col)), Sense::click());
+            let p = ui.painter();
+            let on = row == sel_row && col == sel_col && a.primary_align != LayoutAlign::SpaceBetween;
+            if on {
+                // Bars show how children line up.
+                for k in 0..3 {
+                    let len = [8.0, 12.0, 6.0][k];
+                    let (a0, a1) = if vertical {
+                        let y = c.center().y - 4.0 + k as f32 * 4.0;
+                        (Pos2::new(c.center().x - len / 2.0, y), Pos2::new(c.center().x + len / 2.0, y))
+                    } else {
+                        let x = c.center().x - 4.0 + k as f32 * 4.0;
+                        (Pos2::new(x, c.center().y - len / 2.0), Pos2::new(x, c.center().y + len / 2.0))
+                    };
+                    p.line_segment([a0, a1], Stroke::new(2.0, theme::BORDER_SELECTED));
+                }
+            } else {
+                p.circle_filled(c.center(), if resp.hovered() { 2.0 } else { 1.2 }, theme::TEXT_TERTIARY);
+            }
+            if resp.clicked() {
+                let (m, x) = if vertical { (row, col) } else { (col, row) };
+                let la = [LayoutAlign::Start, LayoutAlign::Center, LayoutAlign::End];
+                update_al(app, sel, |al| {
+                    al.primary_align = la[m];
+                    al.counter_align = la[x];
+                });
+            }
+        }
     }
-    let sb = pane.rect(theme::SECTION_CONTENT_X + 3.0 * theme::SEGMENT_W + 4.0, 0.0, 24.0, theme::FIELD_HEIGHT);
-    let sbr = widgets::icon_button(ui, sb, "al-space", Icon::Spacing, pi == 3, "Space between");
-    if sbr.clicked() {
-        update_al(app, sel, |al| al.primary_align = if pi == 3 { LayoutAlign::Start } else { LayoutAlign::SpaceBetween });
+    // Gap: a number, or "Auto" (space between) from its menu.
+    let gap_col = pane.col(1, 0.0);
+    let gap_r = Rect::from_min_max(gap_col.min, Pos2::new(gap_col.right() - 24.0, gap_col.bottom()));
+    let menu_r = Rect::from_min_max(Pos2::new(gap_col.right() - 24.0, gap_col.top()), gap_col.max);
+    ui.painter().rect_filled(gap_col, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
+    let auto = a.primary_align == LayoutAlign::SpaceBetween;
+    if auto {
+        let p = ui.painter();
+        icons::paint(p, Icon::Spacing, Pos2::new(gap_r.left() + 12.0, gap_r.center().y), 12.0, theme::TEXT_SECONDARY);
+        p.text(Pos2::new(gap_r.left() + 26.0, gap_r.center().y), Align2::LEFT_CENTER, "Auto", theme::font_body(), theme::TEXT);
+    } else if let Some(v) = var_bind::numeric(app, ui, gap_r, sel, &["itemSpacing"], |ui| {
+        field::num_field(ui, gap_r, "al-gap", Prefix::Icon(Icon::Spacing), Some(a.item_spacing), "")
+    }) {
+        update_al(app, sel, |al| al.item_spacing = v);
     }
-    let v_icons = [Icon::AlignTop, Icon::AlignVCenter, Icon::AlignBottom];
-    if let Some(i) = segmented(ui, pane, theme::FIELD_COL_X[1] + 16.0, "al-cross", &v_icons, Some(ci)) {
-        update_al(app, sel, |al| al.counter_align = [LayoutAlign::Start, LayoutAlign::Center, LayoutAlign::End][i]);
+    widgets::record(ui, "al-gap-menu", menu_r);
+    let opts = vec![format!("{}", fmt_num(a.item_spacing)), "Auto".to_string()];
+    if let Some(i) = crate::widgets::menu::dropdown_icon(ui, menu_r.shrink2(Vec2::new(2.0, 2.0)), "al-gap-menu", Icon::ChevronDown, &opts) {
+        update_al(app, sel, |al| {
+            al.primary_align = if i == 1 {
+                LayoutAlign::SpaceBetween
+            } else if al.primary_align == LayoutAlign::SpaceBetween {
+                LayoutAlign::Start
+            } else {
+                al.primary_align
+            }
+        });
     }
-    row_end(pane);
-    pane.y += 4.0;
+    // Wrap: the gap between rows sits under the column gap.
+    if a.wrap {
+        let rg = gap_col.translate(Vec2::new(0.0, theme::FIELD_HEIGHT + 8.0));
+        widgets::record(ui, "al-row-gap", rg);
+        if let Some(v) = field::num_field(ui, rg, "al-row-gap", Prefix::Icon(Icon::PaddingV), Some(a.counter_spacing), "") {
+            update_al(app, sel, |al| al.counter_spacing = v);
+        }
+    }
+    // Advanced layout settings: strokes in layout and canvas stacking.
+    let adv = Rect::from_min_size(Pos2::new(pane.x0 + theme::SECTION_TRAILING_X, gap_col.top()), Vec2::splat(theme::PANEL_ACTION_BUTTON));
+    widgets::record(ui, "al-advanced", adv);
+    let items = [
+        crate::widgets::menu::MenuItem::new("Strokes: included in layout").checked(a.stroke_included),
+        crate::widgets::menu::MenuItem::new("Strokes: excluded").checked(!a.stroke_included).sep(),
+        crate::widgets::menu::MenuItem::new("Canvas stacking: last on top").checked(!a.reverse_z),
+        crate::widgets::menu::MenuItem::new("Canvas stacking: first on top").checked(a.reverse_z),
+    ];
+    if let Some(i) = crate::widgets::menu::menu_button(ui, adv, "al-advanced", Icon::StrokeSettings, &items) {
+        update_al(app, sel, |al| match i {
+            0 => al.stroke_included = true,
+            1 => al.stroke_included = false,
+            2 => al.reverse_z = false,
+            _ => al.reverse_z = true,
+        });
+    }
+    pane.y += grid.height() + 8.0;
+    // Padding: horizontal / vertical, or the four sides.
+    let sides_id = egui::Id::new("al-padding-sides");
+    let sides = ui.data(|d| d.get_temp::<bool>(sides_id)).unwrap_or(false);
+    sublabel(ui, pane, "Padding");
+    let toggle = pane.rect(theme::SECTION_TRAILING_X, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+    widgets::record(ui, "al-padding-sides", toggle);
+    if widgets::icon_button(ui, toggle, "al-padding-sides", Icon::PaddingSides, sides, "Individual padding").clicked() {
+        ui.data_mut(|d| d.insert_temp(sides_id, !sides));
+    }
+    if sides {
+        for (row, pair) in [[(3usize, "L"), (0, "T")], [(1, "R"), (2, "B")]].iter().enumerate() {
+            for (col, (k, label)) in pair.iter().enumerate() {
+                let r = pane.col(col, 0.0);
+                if let Some(v) = field::num_field(ui, r, ("al-pad", row, col), Prefix::Text(label), Some(a.padding[*k]), "") {
+                    let k = *k;
+                    update_al(app, sel, |al| al.padding[k] = v.max(0.0));
+                }
+            }
+            row_end(pane);
+        }
+    } else {
+        let ph = a.padding[1].max(a.padding[3]);
+        let pv = a.padding[0].max(a.padding[2]);
+        let ph_r = pane.col(0, 0.0);
+        if let Some(v) = var_bind::numeric(app, ui, ph_r, sel, &["paddingLeft", "paddingRight"], |ui| {
+            field::num_field(ui, ph_r, "al-ph", Prefix::Icon(Icon::PaddingH), Some(ph), "")
+        }) {
+            update_al(app, sel, |al| {
+                al.padding[1] = v;
+                al.padding[3] = v;
+            });
+        }
+        let pv_r = pane.col(1, 0.0);
+        if let Some(v) = var_bind::numeric(app, ui, pv_r, sel, &["paddingTop", "paddingBottom"], |ui| {
+            field::num_field(ui, pv_r, "al-pv", Prefix::Icon(Icon::PaddingV), Some(pv), "")
+        }) {
+            update_al(app, sel, |al| {
+                al.padding[0] = v;
+                al.padding[2] = v;
+            });
+        }
+        row_end(pane);
+    }
 }
 
 fn update_al(app: &mut App, sel: &[NodeId], f: impl Fn(&mut AutoLayout)) {

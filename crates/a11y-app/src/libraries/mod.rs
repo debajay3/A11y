@@ -732,6 +732,41 @@ impl App {
     /// "Go to main component" for a component copy on the library page: opens
     /// the library's file when it is saved on this device, else previews the
     /// local copy read-only.
+    /// Main components among `roots` (and inside them) that other files of the projects store
+    /// still place through this file's published library, each with how many files use it
+    /// (component spec 06: protection covers the project scope, not only the open file).
+    pub fn library_uses(&self, roots: &[NodeId]) -> Vec<(NodeId, usize)> {
+        let Some(library_id) = self.doc.library.published.as_ref().map(|p| p.library_id.clone()) else { return Vec::new() };
+        let (Some(store), Some(me)) = (self.lib.as_ref(), self.lib_file.as_ref()) else { return Vec::new() };
+        let mut comps: Vec<(NodeId, String)> = Vec::new();
+        for r in roots {
+            self.doc.walk(*r, |n, _| {
+                if matches!(n.kind, NodeKind::Component(_)) {
+                    if let Some(k) = published_key_of(&self.doc, n.id) {
+                        comps.push((n.id, k));
+                    }
+                }
+            });
+        }
+        if comps.is_empty() {
+            return Vec::new();
+        }
+        let mut counts: Vec<(NodeId, usize)> = comps.iter().map(|(c, _)| (*c, 0)).collect();
+        for f in store.all_files().into_iter().filter(|f| f.id != me.id) {
+            let Ok(other) = store.load_file(&f.id) else { continue };
+            if !other.library.enabled.iter().any(|l| l.id == library_id) {
+                continue;
+            }
+            for (i, (_, key)) in comps.iter().enumerate() {
+                if uses_library_asset(&other, &library_id, key) {
+                    counts[i].1 += 1;
+                }
+            }
+        }
+        counts.retain(|(_, n)| *n > 0);
+        counts
+    }
+
     pub fn go_to_library_main(&mut self, comp: NodeId) {
         let Some((ekey, ext)) = library_asset_of_component(&self.doc, comp).map(|(k, e)| (k.clone(), e.clone())) else {
             self.libs.preview = Some(comp);

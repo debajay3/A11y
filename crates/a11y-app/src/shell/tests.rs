@@ -102,6 +102,9 @@ impl Sim {
     fn field_rect(&self, key: &str) -> Rect {
         self.ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(("field-rect", format!("{key:?}"))))).unwrap_or_else(|| panic!("no field {key}"))
     }
+    fn try_rect_of(&self, name: &str) -> Option<Rect> {
+        self.ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(("test-rect", name.to_string()))))
+    }
     fn rect_of(&self, name: &str) -> Rect {
         self.ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(("test-rect", name.to_string())))).unwrap_or_else(|| panic!("nothing recorded for {name}"))
     }
@@ -525,6 +528,11 @@ fn editing_a_selection_color_replaces_it_everywhere() {
     let before = crate::styles::selection_colors(&s.app().doc, &[welcome]);
     assert!(before.len() >= 3);
     s.scroll_inspector_down();
+    // Collapsed to swatches in the title; the title opens the list.
+    if s.try_rect_of("selhex:0").is_none() {
+        s.click(s.rect_of("selection-colors").center());
+        s.scroll_inspector_down();
+    }
     let r = s.rect_of("selhex:0");
     s.click(r.center());
     s.type_text("123456");
@@ -1011,4 +1019,37 @@ fn projects_next_to_the_library_are_reported() {
     std::fs::create_dir_all(base.join("projects")).unwrap();
     assert_eq!(crate::shell::stray_projects_dir(&lib), Some(base.join("projects")));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn panel_follows_the_selection_like_figma() {
+    // Nothing selected: Page (with Show in exports), Styles and Export of the page.
+    let mut s = Sim::with(Options { select: Some("none".into()), ..Default::default() });
+    s.frame(vec![]);
+    assert!(s.app().selection.is_empty());
+    // Frame: the header shows its type; switching it to Section and back works.
+    let mut s = Sim::with(Options { select: Some("Welcome".into()), ..Default::default() });
+    let w = s.by_name("Welcome");
+    s.click(s.rect_of("hdr-kind").center());
+    let at = s.rect_of("hdr-kind").left_bottom() + Vec2::new(0.0, 2.0);
+    s.click(at + Vec2::new(40.0, theme::MENU_PADDING + theme::MENU_ITEM_HEIGHT * 2.5));
+    assert!(matches!(s.app().doc.get(w).unwrap().kind, NodeKind::Section));
+    s.cmd_key(Key::Z);
+    assert!(matches!(s.app().doc.get(w).unwrap().kind, NodeKind::Frame(_)));
+    // Constrain proportions: height follows a typed width.
+    s.frame(vec![]);
+    s.click(s.rect_of("size-proportions").center());
+    assert!(s.app().doc.get(w).unwrap().constrain_proportions);
+    let (w0, h0) = {
+        let n = s.app().doc.get(w).unwrap();
+        (n.size.x, n.size.y)
+    };
+    s.shell.app.selection = vec![w];
+    let r = s.field_rect("w");
+    s.click(r.center());
+    s.cmd_key(Key::A);
+    s.type_text(&format!("{}", w0 * 2.0));
+    s.key(Key::Enter);
+    let n = s.app().doc.get(w).unwrap();
+    assert!((n.size.y - h0 * 2.0).abs() < 0.5, "height doubled with width");
 }

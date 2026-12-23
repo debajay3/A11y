@@ -59,7 +59,7 @@ fn entries(app: &App) -> Vec<Entry> {
         leaf(MenuItem::new("Create component").shortcut("Ctrl+Alt+K").disabled(!can_create), Action::CreateComponent),
         leaf(MenuItem::new("Combine as variants").shortcut("Ctrl+Shift+K").disabled(!has), Action::CombineVariants),
         leaf(MenuItem::new("Detach instance").shortcut("Ctrl+Alt+B").disabled(!has_inst), Action::Detach),
-        leaf(MenuItem::new("Go to main component").disabled(!has_inst), Action::GoToMain),
+        leaf(MenuItem::new("Go to main component").shortcut("Ctrl+Alt+Shift+K").disabled(!has_inst), Action::GoToMain),
         leaf(MenuItem::new("Reset all changes").disabled(!has_inst).sep(), Action::ResetInstance),
         leaf(MenuItem::new("Bring to front").shortcut("Ctrl+Shift+]").disabled(!has), Action::BringToFront),
         leaf(MenuItem::new("Send to back").shortcut("Ctrl+Shift+[").disabled(!has).sep(), Action::SendToBack),
@@ -70,9 +70,24 @@ fn entries(app: &App) -> Vec<Entry> {
         list.push(leaf(MenuItem::new("Mark as completed"), Action::MarkCompleted));
         list.push(leaf(MenuItem::new("Remove dev status"), Action::ClearDevStatus));
     }
+    if app.add_variant_source().is_some() {
+        list.push(leaf(MenuItem::new("Add variant").sep(), Action::AddVariant));
+    }
+    if let Some((_, on)) = app.slot_target() {
+        list.push(leaf(MenuItem::new(if on { "Remove slot" } else { "Convert to slot" }).sep(), Action::ToggleSlot));
+    } else if app.can_wrap_in_slot() {
+        list.push(leaf(MenuItem::new("Wrap in new slot").sep(), Action::WrapInSlot));
+    }
+    if let Some(slot) = app.selected_slot() {
+        let n = app.doc.get(slot);
+        let has_kids = n.is_some_and(|n| !n.children.is_empty());
+        let modified = n.is_some_and(|n| n.component.overrides.contains(&a11y_doc::OverrideField::SlotContent));
+        list.push(leaf(MenuItem::new("Delete contents").disabled(!has_kids), Action::ClearSlot));
+        list.push(leaf(MenuItem::new("Reset slot").disabled(!modified).sep(), Action::ResetSlot));
+    }
     list.push(leaf(MenuItem::new("Generate image…"), Action::AiGenerate));
     list.push(leaf(MenuItem::new("Edit image with AI…").disabled(app.ai_editable().is_none()).sep(), Action::AiEdit));
-    list.push(leaf(MenuItem::new("Delete").shortcut("Del").disabled(!has), Action::Delete));
+    list.push(leaf(MenuItem::new("Delete").shortcut("Del").disabled(!has || app.delete_blocked()), Action::Delete));
     if cfg!(feature = "enhanced-desktop") {
         let extras = if !has {
             canvas_entries(app)
@@ -140,7 +155,7 @@ fn frame_entries(app: &App) -> Vec<Entry> {
         edit("Flip horizontal", Action::Flip(true)),
         edit("Flip vertical", Action::Flip(false)),
         edit("Duplicate", Action::Duplicate),
-        edit("Delete", Action::Delete),
+        leaf(MenuItem::new("Delete").disabled(read_only || app.delete_blocked()), Action::Delete),
     ]
 }
 
@@ -183,4 +198,10 @@ pub fn show(app: &mut App, ctx: &Context) {
 #[cfg(test)]
 pub fn labels(app: &App) -> Vec<String> {
     entries(app).into_iter().map(|e| e.item.label).collect()
+}
+
+/// Whether the menu entry `label` is shown disabled for the current selection (tests).
+#[cfg(test)]
+pub fn is_disabled(app: &App, label: &str) -> Option<bool> {
+    entries(app).into_iter().find(|e| e.item.label == label).map(|e| e.item.disabled)
 }

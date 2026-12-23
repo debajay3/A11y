@@ -99,6 +99,24 @@ pub struct UiState {
     pub hide_layout_grids: bool,
     /// Snap to pixel grid is off (it is on by default, as in Figma).
     pub no_pixel_snap: bool,
+    /// "Multi-edit variants" (Q): edits repeat on the matching layers of sibling variants.
+    pub multi_edit: bool,
+    /// Open component dialog (create / edit property, configuration, expose nested, ...).
+    pub comp_dialog: Option<crate::panels::comp_dialogs::Dialog>,
+    /// Quick insert (Shift+I): the search text while open.
+    pub quick_insert: Option<String>,
+    /// Where "Go to main component" came from, for "Return to instance".
+    pub return_to: Option<ReturnTo>,
+    /// A slot property whose deletion was warned about; a second delete confirms it.
+    pub confirm_delete_prop: Option<(NodeId, String)>,
+}
+
+/// The place "Go to main component" left: page, selection and view.
+#[derive(Clone, Debug)]
+pub struct ReturnTo {
+    pub page: NodeId,
+    pub selection: Vec<NodeId>,
+    pub view: View,
 }
 
 pub struct Toast {

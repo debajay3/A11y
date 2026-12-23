@@ -4,15 +4,19 @@ use crate::{
     app::{App, View},
     theme,
 };
-use a11y_doc::NodeId;
+use a11y_doc::{Document, NodeId};
 use egui::{Rect, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType};
 
 pub(crate) const HEIGHT: f32 = 38.0;
+const HOME_WIDTH: f32 = 42.0;
+const MIN_TAB_WIDTH: f32 = 78.0;
+const MAX_TAB_WIDTH: f32 = 116.0;
 
 struct Tab {
     id: String,
     name: String,
     view: Option<TabView>,
+    shared: bool,
 }
 
 struct TabView {
@@ -24,18 +28,82 @@ struct TabView {
 
 #[derive(Default)]
 pub(crate) struct Tabs {
+    pub(crate) shared: Option<ParkedSharedTab>,
     documents: Vec<Tab>,
     previews: crate::home::thumb::Textures,
 }
 
+/// The joined editor continues to receive edits while a library file is on screen.
+pub(crate) struct ParkedSharedTab {
+    pub(crate) editor: Box<App>,
+}
+
+impl Drop for ParkedSharedTab {
+    fn drop(&mut self) {
+        self.editor.end_collab();
+    }
+}
+
 impl App {
+    pub(crate) fn can_park_shared_tab(&self) -> bool {
+        cfg!(feature = "enhanced-desktop") && self.collab.is_guest() && self.lib_file.is_none() && self.desktop_tabs.shared.is_none()
+    }
+
+    pub(crate) fn park_shared_tab(&mut self) {
+        crate::decks::ui::flush_notes(self);
+        self.canvas.reset_interaction();
+        let author = self.author();
+        let doc = std::mem::replace(&mut self.doc, Document::new(""));
+        let mut editor = Box::new(App::new(doc));
+        editor.comments.author = Some(author);
+        editor.now = self.now;
+        self.swap_shared_view(&mut editor);
+        self.desktop_tabs.shared = Some(ParkedSharedTab { editor });
+    }
+
+    pub(crate) fn restore_shared_editor(&mut self, mut tab: ParkedSharedTab) {
+        self.save_close_version();
+        let doc = std::mem::replace(&mut tab.editor.doc, Document::new(""));
+        self.replace_document(doc, None);
+        self.swap_shared_view(&mut tab.editor);
+        self.sanitize();
+        self.changed();
+        self.ui.menu = None;
+        self.ui.ctx_menu = None;
+        self.toast = tab.editor.toast.take();
+    }
+
+    // Move the shared editor state without moving window-wide settings or the clipboard.
+    fn swap_shared_view(&mut self, editor: &mut App) {
+        use std::mem::swap;
+        swap(&mut self.collab, &mut editor.collab);
+        swap(&mut self.document_session, &mut editor.document_session);
+        swap(&mut self.file_hash, &mut editor.file_hash);
+        swap(&mut self.hist, &mut editor.hist);
+        swap(&mut self.page, &mut editor.page);
+        swap(&mut self.selection, &mut editor.selection);
+        swap(&mut self.view, &mut editor.view);
+        swap(&mut self.canvas, &mut editor.canvas);
+        swap(&mut self.canvas_rect, &mut editor.canvas_rect);
+        swap(&mut self.first_fit_done, &mut editor.first_fit_done);
+        swap(&mut self.fonts, &mut editor.fonts);
+        swap(&mut self.tool, &mut editor.tool);
+        swap(&mut self.layers, &mut editor.layers);
+        swap(&mut self.board, &mut editor.board);
+        swap(&mut self.decks, &mut editor.decks);
+        swap(&mut self.motion, &mut editor.motion);
+        swap(&mut self.motion_ins, &mut editor.motion_ins);
+        swap(&mut self.pasted_components, &mut editor.pasted_components);
+        swap(&mut self.ui.dev_mode, &mut editor.ui.dev_mode);
+    }
+
     pub(crate) fn remember_document_tab(&mut self) {
         if !cfg!(feature = "enhanced-desktop") {
             return;
         }
         let Some(file) = &self.lib_file else { return };
         if self.desktop_tabs.documents.iter().all(|tab| tab.id != file.id) {
-            self.desktop_tabs.documents.push(Tab { id: file.id.clone(), name: file.name.clone(), view: None });
+            self.desktop_tabs.documents.push(Tab { id: file.id.clone(), name: file.name.clone(), view: None, shared: false });
         }
     }
 
@@ -67,6 +135,8 @@ impl App {
 
 enum Action {
     Home,
+    ResumeGuest,
+    CloseGuest,
     Open(String),
     Close(String),
 }
@@ -80,7 +150,7 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     } else if drag.drag_started() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
-    let mut content = rect.shrink2(Vec2::new(7.0, 5.0));
+    let mut content = rect;
     if cfg!(target_os = "macos") && !ui.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
         content.min.x = rect.left() + 80.0;
     }
@@ -96,29 +166,74 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     let mut action = None;
     let home = app.home.is_some();
     let active = app.lib_file.as_ref().filter(|_| !home);
-    bar.horizontal(|ui| {
-        if home_button(ui, home) && !home {
-            action = Some(Action::Home);
+    let guest_editor = if app.collab.is_guest() { Some(&*app) } else { app.desktop_tabs.shared.as_ref().map(|tab| tab.editor.as_ref()) };
+    let guest = guest_editor.map(|editor| Tab {
+        id: format!("guest:{}", editor.document_session),
+        name: editor.doc.name.clone(),
+        view: None,
+        shared: true,
+    });
+    let guest_active = app.collab.is_guest() && !home;
+    let active_id = active.map(|file| file.id.as_str()).or_else(|| guest.as_ref().filter(|_| guest_active).map(|tab| tab.id.as_str()));
+    let reveal_key = ui.id().with("desktop-last-active-tab");
+    let reveal = ui.data_mut(|data| {
+        let previous = data.get_temp::<String>(reveal_key);
+        let changed = previous.as_deref() != active_id;
+        if changed {
+            if let Some(id) = active_id {
+                data.insert_temp(reveal_key, id.to_owned());
+            } else {
+                data.remove::<String>(reveal_key);
+            }
         }
-        ui.separator();
-        egui::ScrollArea::horizontal().id_salt("desktop-document-tabs").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let Tabs { documents, previews } = &mut app.desktop_tabs;
+        changed
+    });
+    let home_rect = Rect::from_min_size(content.min, Vec2::new(HOME_WIDTH.min(content.width()), content.height()));
+    if home_button(&mut bar, home_rect, home) && !home {
+        action = Some(Action::Home);
+    }
+
+    let strip_rect = Rect::from_min_max(home_rect.right_top(), content.max);
+    let count = app.desktop_tabs.documents.len() + guest.iter().len();
+    if count > 0 && strip_rect.width() > 0.0 {
+        let width = (strip_rect.width() / count as f32).clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH);
+        let mut strip = bar.new_child(UiBuilder::new().max_rect(strip_rect));
+        strip.set_clip_rect(strip_rect);
+        egui::ScrollArea::horizontal().id_salt("desktop-document-tabs").auto_shrink([false, true]).show(&mut strip, |ui| {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let Tabs { documents, previews, .. } = &mut app.desktop_tabs;
                 for tab in documents {
                     let current = active.filter(|file| file.id == tab.id);
                     let name = current.map_or(tab.name.as_str(), |file| file.name.as_str());
-                    let (selected, closed) = document_button(ui, tab, name, current.is_some(), app.lib.as_ref(), previews);
+                    let (selected, closed, rect) = document_button(ui, tab, name, current.is_some(), width, app.lib.as_ref(), previews);
+                    if current.is_some() && reveal {
+                        ui.scroll_to_rect(rect, None);
+                    }
                     if closed {
                         action = Some(Action::Close(tab.id.clone()));
                     } else if selected && current.is_none() {
                         action = Some(Action::Open(tab.id.clone()));
                     }
                 }
+                if let Some(tab) = &guest {
+                    let (selected, closed, rect) = document_button(ui, tab, &tab.name, guest_active, width, None, previews);
+                    if guest_active && reveal {
+                        ui.scroll_to_rect(rect, None);
+                    }
+                    if closed {
+                        action = Some(Action::CloseGuest);
+                    } else if selected && !guest_active {
+                        action = Some(Action::ResumeGuest);
+                    }
+                }
             });
         });
-    });
+    }
     match action {
-        Some(Action::Home) => app.go_home(),
+        Some(Action::Home) => app.open_desktop_home(),
+        Some(Action::ResumeGuest) => app.resume_shared_tab(),
+        Some(Action::CloseGuest) => app.close_shared_tab(),
         Some(Action::Open(id)) => {
             app.open_library_file(&id);
             if app.home.is_none() && app.lib_file.as_ref().is_some_and(|file| file.id == id) {
@@ -138,16 +253,17 @@ fn tab_background(ui: &Ui, rect: Rect, active: bool, hovered: bool) {
     let color = if active {
         theme::BG_MENU
     } else if hovered {
-        theme::BG_TERTIARY
-    } else {
         theme::BG_SECONDARY
+    } else {
+        theme::BG_TERTIARY
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, theme::cr(theme::RADIUS_MEDIUM), color);
-    if active {
-        painter
-            .line_segment([rect.left_bottom() + Vec2::new(5.0, -1.0), rect.right_bottom() + Vec2::new(-5.0, -1.0)], Stroke::new(2.0, theme::BORDER_SELECTED));
-    }
+    painter.rect_filled(rect, 0.0, color);
+    let divider_x = rect.right() - 0.5;
+    painter.line_segment(
+        [egui::pos2(divider_x, rect.top()), egui::pos2(divider_x, rect.bottom())],
+        Stroke::new(1.0, theme::BORDER_TRANSLUCENT),
+    );
 }
 
 fn document_button(
@@ -155,12 +271,17 @@ fn document_button(
     tab: &Tab,
     name: &str,
     active: bool,
+    width_limit: f32,
     library: Option<&a11y_library::Library>,
     previews: &mut crate::home::thumb::Textures,
-) -> (bool, bool) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(128.0, 26.0), Sense::hover());
+) -> (bool, bool, Rect) {
+    let font = theme::font_body();
+    // Reserve the close-button width in both states so selection doesn't move other tabs.
+    let width = (crate::widgets::text_width(ui.painter(), name, &font) + 40.0).ceil().clamp(MIN_TAB_WIDTH, width_limit);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::hover());
+    let show_close = active || (tab.shared && ui.rect_contains_pointer(rect));
     let mut label_rect = rect;
-    if active {
+    if show_close {
         label_rect.max.x -= 24.0;
     }
     let response = ui.interact(label_rect, ui.id().with(("document-tab", &tab.id)), Sense::click());
@@ -170,10 +291,14 @@ fn document_button(
 
     let color = if active || hovered { theme::TEXT } else { theme::TEXT_SECONDARY };
     let text_rect = label_rect.shrink2(Vec2::new(8.0, 0.0));
-    ui.painter().with_clip_rect(text_rect).text(text_rect.left_center(), egui::Align2::LEFT_CENTER, name, theme::font_body(), color);
+    let title = crate::widgets::elide(ui.painter(), name, &font, text_rect.width());
+    ui.painter().with_clip_rect(text_rect).text(text_rect.left_center(), egui::Align2::LEFT_CENTER, &title, font, color);
+    if response.has_focus() {
+        ui.painter().rect_stroke(label_rect.shrink(1.0), theme::cr(theme::RADIUS_MEDIUM), Stroke::new(1.0, theme::ICON_SECONDARY), egui::StrokeKind::Inside);
+    }
     let open = response.clicked();
     let mut closed = false;
-    if active {
+    if show_close {
         let close_rect = Rect::from_min_max(label_rect.right_top(), rect.right_bottom());
         let close = ui.interact(close_rect, ui.id().with(("close-document-tab", &tab.id)), Sense::click());
         close.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Close {name}")));
@@ -182,6 +307,9 @@ fn document_button(
         }
         ui.painter().text(close_rect.center(), egui::Align2::CENTER_CENTER, "×", theme::font_body(), theme::TEXT);
         closed = close.on_hover_text(format!("Close {name}")).clicked();
+        if title != name {
+            response.on_hover_text(name);
+        }
     } else if !open {
         response.on_hover_ui(|ui| {
             use crate::home::time::{edited, wall_ms};
@@ -207,11 +335,11 @@ fn document_button(
             }
         });
     }
-    (open, closed)
+    (open, closed, rect)
 }
 
-fn home_button(ui: &mut Ui, active: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(34.0, 26.0), Sense::click());
+fn home_button(ui: &mut Ui, rect: Rect, active: bool) -> bool {
+    let response = ui.interact(rect, ui.id().with("desktop-home-tab"), Sense::click());
     response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, "Home"));
     let painter = ui.painter();
     tab_background(ui, rect, active, response.hovered());

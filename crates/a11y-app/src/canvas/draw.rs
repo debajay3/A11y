@@ -31,6 +31,30 @@ fn page_is_light(app: &App) -> bool {
 }
 
 /// Screen rects of the name labels above top-level frames.
+/// Screen rect of the "Add variant" button shown under a selected component set or variant
+/// (Figma's "+" under the set), and the variant it copies.
+pub fn add_variant_button(app: &App, rect: ERect) -> Option<(ERect, NodeId)> {
+    let [one] = app.selection.as_slice() else { return None };
+    if app.read_only() || app.canvas.text.is_some() || !matches!(app.tool, tools::Tool::Move) {
+        return None;
+    }
+    let n = app.doc.get(*one)?;
+    let (set, from) = match n.kind {
+        NodeKind::ComponentSet(_) => (*one, *n.children.iter().rev().find(|c| matches!(app.doc.get(**c).map(|x| &x.kind), Some(NodeKind::Component(_))))?),
+        // A lone main component gets the "+" too: one click makes the set and a variant.
+        NodeKind::Component(_) => (a11y_doc::set_of_variant(&app.doc, *one).unwrap_or(*one), *one),
+        _ => return None,
+    };
+    let b = world_aabb(&app.doc, set);
+    let bottom = app.view.to_screen(rect.min, v2(b.x + b.w / 2.0, b.y + b.h));
+    let size = theme::ADD_VARIANT_BUTTON;
+    let r = ERect::from_center_size(
+        Pos2::new(bottom.x, bottom.y + theme::CANVAS_BADGE_OFFSET * 2.0 + theme::CANVAS_BADGE_HEIGHT + 8.0 + size / 2.0),
+        EV::splat(size),
+    );
+    Some((r, from))
+}
+
 pub fn label_rects(app: &App, rect: ERect) -> Vec<(NodeId, ERect)> {
     let mut out = Vec::new();
     if app.view.zoom < theme::CANVAS_LABEL_MAX_ZOOM_HIDE {
@@ -86,6 +110,24 @@ pub fn overlays(app: &App, ui: &Ui, rect: ERect) {
     let p = ui.painter().with_clip_rect(rect);
     let to_s = |v: DV| app.view.to_screen(rect.min, v);
     let light = page_is_light(app);
+
+    // Component sets without a border of their own (older files) still show Figma's dashed
+    // purple outline, so the set reads as one family.
+    if let Some(page) = app.doc.get(app.page) {
+        for id in &page.children {
+            let Some(n) = app.doc.get(*id) else { continue };
+            if !n.visible || !matches!(n.kind, NodeKind::ComponentSet(_)) || n.stroke.paints.iter().any(|p| p.visible) {
+                continue;
+            }
+            let bb = world_aabb(&app.doc, *id);
+            let a = to_s(v2(bb.x, bb.y));
+            let b = to_s(v2(bb.x + bb.w, bb.y + bb.h));
+            let r = ERect::from_two_pos(a, b).shrink(0.5);
+            let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+            let st = egui::Stroke::new(1.0, theme::CANVAS_COMPONENT_SET_BORDER);
+            p.extend(egui::Shape::dashed_line(&pts, st, 10.0 * app.view.zoom.clamp(0.4, 1.0), 5.0 * app.view.zoom.clamp(0.4, 1.0)));
+        }
+    }
 
     // Frame labels.
     let lab_col = if light { theme::CANVAS_LABEL } else { theme::CANVAS_LABEL_DARK };
@@ -147,7 +189,14 @@ pub fn overlays(app: &App, ui: &Ui, rect: ERect) {
             }
             // Size badge under the lowest corner.
             let label = if let [one] = app.selection.as_slice() {
-                app.doc.get(*one).map(|n| format!("{} × {}", n.size.x.round() as i64, n.size.y.round() as i64))
+                app.doc.get(*one).map(|n| match n.kind {
+                    // A component set shows how many variants it holds, as in Figma.
+                    NodeKind::ComponentSet(_) => {
+                        let k = n.children.iter().filter(|c| matches!(app.doc.get(**c).map(|x| &x.kind), Some(NodeKind::Component(_)))).count();
+                        format!("{k} Variant{}", if k == 1 { "" } else { "s" })
+                    }
+                    _ => format!("{} × {}", n.size.x.round() as i64, n.size.y.round() as i64),
+                })
             } else {
                 union_all(app.selection.iter().map(|i| world_aabb(&app.doc, *i))).map(|b| format!("{} × {}", b.w.round() as i64, b.h.round() as i64))
             };
@@ -156,6 +205,13 @@ pub fn overlays(app: &App, ui: &Ui, rect: ERect) {
                 let cx = s.iter().map(|c| c.x).sum::<f32>() / 4.0;
                 badge(&p, Pos2::new(cx, bottom + theme::CANVAS_BADGE_OFFSET + 3.0), &label, col);
             }
+        }
+        // "+" under a component set: adds a variant (component spec 02A).
+        if let Some((r, _)) = add_variant_button(app, rect) {
+            p.rect_filled(r, theme::cr(4), theme::CANVAS_COMPONENT);
+            let k = r.width() * 0.28;
+            p.line_segment([r.center() - EV::new(k, 0.0), r.center() + EV::new(k, 0.0)], Stroke::new(2.0, Color32::WHITE));
+            p.line_segment([r.center() - EV::new(0.0, k), r.center() + EV::new(0.0, k)], Stroke::new(2.0, Color32::WHITE));
         }
     }
 
