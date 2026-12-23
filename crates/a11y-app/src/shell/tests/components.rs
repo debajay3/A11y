@@ -772,8 +772,12 @@ fn several_main_components_offer_combine_as_variants() {
     let mut s = Sim::new();
     let main = s.by_name("Primary button");
     s.shell.app.selection = vec![main];
+    // Duplicating a main places an instance; detach it and make it a second main.
     s.shell.app.duplicate_selection();
+    s.shell.app.detach_selection();
+    s.shell.app.create_component();
     let copy = s.shell.app.selection[0];
+    assert!(matches!(s.app().doc.get(copy).unwrap().kind, NodeKind::Component(_)));
     s.shell.app.selection = vec![main, copy];
     s.frame(vec![]);
     s.click(s.rect_of("combine-as-variants").center());
@@ -1037,4 +1041,45 @@ fn component_frame_rename_syncs_to_instance_and_undo() {
     for id in [frame, copy] {
         assert_eq!(s.app().doc.get(id).unwrap().name, "Inner frame");
     }
+}
+
+#[test]
+fn duplicating_a_main_component_places_an_instance_of_it() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    let mains = s.app().doc.nodes.values().filter(|n| matches!(n.kind, NodeKind::Component(_))).count();
+    s.shell.app.selection = vec![main];
+    s.shell.app.duplicate_selection();
+    let copy = s.shell.app.selection[0];
+    assert_ne!(copy, main);
+    assert!(matches!(s.app().doc.get(copy).unwrap().kind, NodeKind::Instance { component: Some(c), .. } if c == main));
+    assert_eq!(s.app().doc.nodes.values().filter(|n| matches!(n.kind, NodeKind::Component(_))).count(), mains, "no second main");
+    assert!(s.shell.app.undo());
+    assert!(s.app().doc.get(copy).is_none());
+}
+
+#[test]
+fn copy_paste_of_a_main_component_places_an_instance_of_it() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    s.shell.app.selection = vec![main];
+    let text = s.shell.app.copy_selection().unwrap();
+    s.shell.app.paste(Some(&text));
+    let copy = s.shell.app.selection[0];
+    assert!(matches!(s.app().doc.get(copy).unwrap().kind, NodeKind::Instance { component: Some(c), .. } if c == main));
+}
+
+#[test]
+fn duplicating_a_variant_inside_its_set_adds_a_variant() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    s.shell.app.selection = vec![main];
+    s.shell.app.add_variant_from(main);
+    let set = a11y_doc::set_of_variant(&s.app().doc, main).expect("set");
+    let before = s.app().doc.get(set).unwrap().children.len();
+    s.shell.app.selection = vec![main];
+    s.shell.app.duplicate_selection();
+    let copy = s.shell.app.selection[0];
+    assert!(matches!(s.app().doc.get(copy).unwrap().kind, NodeKind::Component(_)));
+    assert_eq!(s.app().doc.get(set).unwrap().children.len(), before + 1);
 }

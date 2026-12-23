@@ -425,6 +425,23 @@ impl App {
         }
     }
 
+    /// Figma: duplicating a main component (⌘D or Alt-drag) places an instance of it, not a
+    /// second main. A variant inside a set still duplicates as a new variant of that set.
+    pub(crate) fn duplicates_as_instances(&mut self, sources: &[NodeId], lists: &mut [Vec<Node>]) {
+        for (source, nodes) in sources.iter().zip(lists.iter_mut()) {
+            let Some(main) = self.doc.get(*source) else { continue };
+            if !matches!(main.kind, NodeKind::Component(_)) || a11y_doc::set_of_variant(&self.doc, *source).is_some() {
+                continue;
+            }
+            let Some(parent) = main.parent else { continue };
+            let Some(transform) = nodes.first().map(|n| n.transform) else { continue };
+            if let Command::Insert { nodes: mut instance, .. } = create_instance(&mut self.doc, *source, parent, v2(transform.tx, transform.ty)) {
+                instance[0].transform = transform;
+                *nodes = instance;
+            }
+        }
+    }
+
     pub fn duplicate_selection(&mut self) {
         let tops = self.top_selection();
         if tops.is_empty() {
@@ -433,7 +450,8 @@ impl App {
         let mut tx = Tx::new();
         let mut new_sel = Vec::new();
         // one clip for the whole selection, so connectors between duplicated nodes join the copies
-        let copies = clipboard::capture(&self.doc, &tops).map(|c| clipboard::instantiate(&mut self.doc, &c)).unwrap_or_default();
+        let mut copies = clipboard::capture(&self.doc, &tops).map(|c| clipboard::instantiate(&mut self.doc, &c)).unwrap_or_default();
+        self.duplicates_as_instances(&tops, &mut copies);
         for (id, mut nodes) in tops.into_iter().zip(copies) {
             let Some(parent) = self.doc.get(id).and_then(|n| n.parent) else { continue };
             let index = self.doc.get(parent).and_then(|p| p.children.iter().position(|c| *c == id)).map(|i| i + 1).unwrap_or(usize::MAX);
