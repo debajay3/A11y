@@ -569,10 +569,12 @@ fn start_move(app: &mut App, clicked: NodeId, start: DV, alt: bool) -> Option<Mo
         // one clip for the whole selection, so connectors between duplicated nodes join the copies
         let clip = crate::clipboard::capture(&app.doc, &ids);
         let mut copies = clip.map(|c| crate::clipboard::instantiate(&mut app.doc, &c)).unwrap_or_default();
-        app.duplicates_as_instances(&ids, &mut copies);
-        for (id, nodes) in ids.iter().zip(copies) {
-            let Some(parent) = app.doc.get(*id).and_then(|n| n.parent) else { continue };
-            let index = app.doc.get(parent).and_then(|p| p.children.iter().position(|c| c == id)).map(|i| i + 1).unwrap_or(usize::MAX);
+        let into = app.duplicates_as_instances(&ids, &mut copies);
+        for ((id, nodes), into) in ids.iter().zip(copies).zip(into) {
+            let Some(own) = app.doc.get(*id).and_then(|n| n.parent) else { continue };
+            let parent = into.unwrap_or(own);
+            let after = if parent == own { *id } else { a11y_doc::set_of_variant(&app.doc, *id).unwrap_or(*id) };
+            let index = app.doc.get(parent).and_then(|p| p.children.iter().position(|c| *c == after)).map(|i| i + 1).unwrap_or(usize::MAX);
             let root = nodes.first().map(|n| n.id);
             if tx.cmd(&mut app.doc, Command::Insert { parent, index, nodes }).is_ok() {
                 dup.extend(root);
@@ -1341,6 +1343,25 @@ mod tests {
         let m = start_move(&mut app, main, v2(0.0, 0.0), true).unwrap();
         assert_ne!(m.ids[0], main);
         assert!(matches!(app.doc.get(m.ids[0]).unwrap().kind, NodeKind::Instance { component: Some(c), .. } if c == main));
+    }
+
+    #[test]
+    fn alt_dragging_a_variant_moves_an_instance_outside_its_set() {
+        let (mut app, a, _b) = app_with_two();
+        let mut tx = Tx::new();
+        let cmd = a11y_doc::create_component(&mut app.doc, a);
+        tx.cmd(&mut app.doc, cmd).unwrap();
+        let main = app.doc.get(app.page).unwrap().children.iter().copied().find(|c| matches!(app.doc.get(*c).map(|n| &n.kind), Some(NodeKind::Component(_)))).unwrap();
+        let cmd = a11y_doc::combine_as_variants(&mut app.doc, &[main]);
+        tx.cmd(&mut app.doc, cmd).unwrap();
+        app.run_tx(tx);
+        let set = a11y_doc::set_of_variant(&app.doc, main).unwrap();
+        app.selection = vec![main];
+        let m = start_move(&mut app, main, v2(0.0, 0.0), true).unwrap();
+        let copy = m.ids[0];
+        assert!(matches!(app.doc.get(copy).unwrap().kind, NodeKind::Instance { component: Some(c), .. } if c == main));
+        assert_eq!(app.doc.get(copy).unwrap().parent, app.doc.get(set).unwrap().parent);
+        assert_eq!(app.doc.get(set).unwrap().children, vec![main]);
     }
 
     #[test]

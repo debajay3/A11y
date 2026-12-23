@@ -1070,16 +1070,20 @@ fn copy_paste_of_a_main_component_places_an_instance_of_it() {
 }
 
 #[test]
-fn duplicating_a_variant_inside_its_set_adds_a_variant() {
+fn duplicating_a_variant_places_an_instance_next_to_its_set() {
     let mut s = Sim::new();
     let main = s.by_name("Primary button");
     s.shell.app.selection = vec![main];
     s.shell.app.add_variant_from(main);
     let set = a11y_doc::set_of_variant(&s.app().doc, main).expect("set");
     let before = s.app().doc.get(set).unwrap().children.len();
+    let at = s.app().doc.world_transform(main);
     s.shell.app.selection = vec![main];
     s.shell.app.duplicate_selection();
     let copy = s.shell.app.selection[0];
-    assert!(matches!(s.app().doc.get(copy).unwrap().kind, NodeKind::Component(_)));
-    assert_eq!(s.app().doc.get(set).unwrap().children.len(), before + 1);
+    assert!(matches!(s.app().doc.get(copy).unwrap().kind, NodeKind::Instance { component: Some(c), .. } if c == main));
+    assert_eq!(s.app().doc.get(copy).unwrap().parent, s.app().doc.get(set).unwrap().parent, "outside the set");
+    assert_eq!(s.app().doc.get(set).unwrap().children.len(), before, "no new variant");
+    let w = s.app().doc.world_transform(copy);
+    assert!((w.tx - at.tx).abs() <= crate::theme::PASTE_OFFSET + 0.5 && (w.ty - at.ty).abs() <= crate::theme::PASTE_OFFSET + 0.5, "stays where the variant is");
 }

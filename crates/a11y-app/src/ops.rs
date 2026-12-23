@@ -425,21 +425,32 @@ impl App {
         }
     }
 
-    /// Figma: duplicating a main component (⌘D or Alt-drag) places an instance of it, not a
-    /// second main. A variant inside a set still duplicates as a new variant of that set.
-    pub(crate) fn duplicates_as_instances(&mut self, sources: &[NodeId], lists: &mut [Vec<Node>]) {
-        for (source, nodes) in sources.iter().zip(lists.iter_mut()) {
+    /// Duplicating a main component or a variant (⌘D or Alt-drag) places an instance of it,
+    /// never a second main. A variant's instance goes next to its set (in the set's parent),
+    /// so new variants come only from "Add variant". Returns the parent each copy goes into.
+    pub(crate) fn duplicates_as_instances(&mut self, sources: &[NodeId], lists: &mut [Vec<Node>]) -> Vec<Option<NodeId>> {
+        let mut parents = vec![None; sources.len()];
+        for (k, (source, nodes)) in sources.iter().zip(lists.iter_mut()).enumerate() {
             let Some(main) = self.doc.get(*source) else { continue };
-            if !matches!(main.kind, NodeKind::Component(_)) || a11y_doc::set_of_variant(&self.doc, *source).is_some() {
+            if !matches!(main.kind, NodeKind::Component(_)) {
                 continue;
             }
-            let Some(parent) = main.parent else { continue };
-            let Some(transform) = nodes.first().map(|n| n.transform) else { continue };
+            let Some(mut parent) = main.parent else { continue };
+            let Some(mut transform) = nodes.first().map(|n| n.transform) else { continue };
+            if let Some(set) = a11y_doc::set_of_variant(&self.doc, *source) {
+                let Some(outer) = self.doc.get(set).and_then(|n| n.parent) else { continue };
+                // Same spot on the canvas, expressed in the set's parent.
+                let Some(inv) = self.doc.world_transform(outer).invert() else { continue };
+                transform = inv * self.doc.world_transform(parent) * transform;
+                parent = outer;
+            }
             if let Command::Insert { nodes: mut instance, .. } = create_instance(&mut self.doc, *source, parent, v2(transform.tx, transform.ty)) {
                 instance[0].transform = transform;
                 *nodes = instance;
+                parents[k] = Some(parent);
             }
         }
+        parents
     }
 
     pub fn duplicate_selection(&mut self) {
@@ -451,10 +462,13 @@ impl App {
         let mut new_sel = Vec::new();
         // one clip for the whole selection, so connectors between duplicated nodes join the copies
         let mut copies = clipboard::capture(&self.doc, &tops).map(|c| clipboard::instantiate(&mut self.doc, &c)).unwrap_or_default();
-        self.duplicates_as_instances(&tops, &mut copies);
-        for (id, mut nodes) in tops.into_iter().zip(copies) {
-            let Some(parent) = self.doc.get(id).and_then(|n| n.parent) else { continue };
-            let index = self.doc.get(parent).and_then(|p| p.children.iter().position(|c| *c == id)).map(|i| i + 1).unwrap_or(usize::MAX);
+        let into = self.duplicates_as_instances(&tops, &mut copies);
+        for ((id, mut nodes), into) in tops.into_iter().zip(copies).zip(into) {
+            let Some(own) = self.doc.get(id).and_then(|n| n.parent) else { continue };
+            let parent = into.unwrap_or(own);
+            // A variant's instance lands right after its set; anything else right after itself.
+            let after = if parent == own { id } else { a11y_doc::set_of_variant(&self.doc, id).unwrap_or(id) };
+            let index = self.doc.get(parent).and_then(|p| p.children.iter().position(|c| *c == after)).map(|i| i + 1).unwrap_or(usize::MAX);
             let in_al = self.doc.get(parent).and_then(|p| p.kind.frame_props()).map(|f| f.auto_layout.is_some()).unwrap_or(false);
             if let Some(root) = nodes.first_mut() {
                 if !in_al {
