@@ -37,12 +37,6 @@ pub fn show(
     }
     y += 56.0;
 
-    if let Some(workspace) = workspace {
-        let r = Rect::from_min_size(Pos2::new(x0 + 12.0, y), Vec2::new(w - 24.0, ROW_H));
-        crate::organizations::ui::switcher(workspace, ui, r, &mut h.organization_menu, acts);
-        y += ROW_H + 8.0;
-    }
-
     // ---- search
     let sr = Rect::from_min_size(Pos2::new(x0 + 12.0, y), Vec2::new(w - 24.0, 32.0));
     p.rect_filled(sr, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
@@ -69,21 +63,37 @@ pub fn show(
     }
     y += 32.0 + 12.0;
 
-    // ---- Recents / Starred
+    // ---- Personal navigation
     for (icon, label, section, key) in [
-        (Icon::Folder, "Shared library", Section::Shared, "shared"),
         (Icon::Clock, "Recents", Section::Recents, "recents"),
         (Icon::File, "Drafts", Section::Drafts, "drafts"),
         (Icon::Star, "Starred", Section::Starred, "starred"),
     ] {
         let r = Rect::from_min_size(Pos2::new(x0 + 8.0, y), Vec2::new(w - 16.0, ROW_H));
-        let selected = h.section == section && (!h.searching() || h.section == Section::Shared);
+        let selected = h.section == section && !h.searching();
         if row(ui, r, Id::new(("home-nav", key)), icon, crate::i18n::tr(label), 0.0, selected, false, key).clicked() {
             acts.push(Act::Go(section));
         }
         y += ROW_H;
     }
+    y += 10.0;
+    widgets::hline(&p, x0, x0 + w, y, theme::BORDER);
     y += 12.0;
+
+    // ---- Organization navigation
+    if let Some(workspace) = workspace {
+        let r = Rect::from_min_size(Pos2::new(x0 + 12.0, y), Vec2::new(w - 24.0, ROW_H));
+        crate::organizations::ui::switcher(workspace, ui, r, &mut h.organization_menu, acts);
+        y += ROW_H + 8.0;
+    }
+
+    let shared = Rect::from_min_size(Pos2::new(x0 + 8.0, y), Vec2::new(w - 16.0, ROW_H));
+    if row(ui, shared, Id::new(("home-nav", "shared")), Icon::Folder, crate::i18n::tr("Shared library"), 0.0, h.section == Section::Shared, false, "shared")
+        .clicked()
+    {
+        acts.push(Act::Go(Section::Shared));
+    }
+    y += ROW_H + 12.0;
 
     // ---- Projects header
     p.text(Pos2::new(x0 + 20.0, y + 14.0), Align2::LEFT_CENTER, crate::i18n::tr("Projects"), theme::font_body_strong(), theme::TEXT_SECONDARY);

@@ -1,5 +1,6 @@
 //! Window shell: lays out the panels, routes shortcuts and drives screenshots.
 
+pub(crate) mod shortcuts;
 use crate::app::{App, MenuKind};
 use crate::canvas::tools::Tool;
 use crate::canvas::{self, interact};
@@ -380,7 +381,13 @@ impl Shell {
     }
 
     fn handle_keys(&mut self, ctx: &Context) {
+        if self.app.ui.chat_input.is_some() {
+            return;
+        }
         if self.app.plugins.open
+            || self.app.libs.open
+            || self.app.ui.quick_insert.is_some()
+            || self.app.ui.comp_dialog.is_some()
             || self.app.dialog.is_some()
             || self.app.history.save_modal.is_some()
             || self.app.dev.compare.is_some()
@@ -403,9 +410,23 @@ impl Shell {
         }
         let events = ctx.input(|i| i.events.clone());
         let copy_event = events.iter().any(|event| matches!(event, Event::Copy));
+        let special_copy = events.iter().any(|ev| matches!(ev,Event::Key{key:Key::C,pressed:true,modifiers:m,..} if (m.command||m.ctrl)&&(m.alt||m.shift)));
+        let special_paste = events.iter().any(|ev| matches!(ev,Event::Key{key:Key::V,pressed:true,modifiers:m,..} if (m.command||m.ctrl)&&(m.alt||m.shift)));
+        let cut_event = events.iter().any(|ev| matches!(ev, Event::Cut));
         let paste_event = events.iter().any(|event| matches!(event, Event::Paste(_)));
         for ev in events {
             match ev {
+                Event::Copy if special_copy && !editing_text => {}
+                Event::Paste(_) if special_paste && !editing_text => {}
+                Event::Key { key: Key::X, pressed: true, repeat: false, modifiers: m, .. }
+                    if !editing_text && !cut_event && m.command && !m.shift && !m.alt =>
+                {
+                    if !self.app.read_only() {
+                        if let Some(s) = self.app.cut_selection() {
+                            ctx.copy_text(s);
+                        }
+                    }
+                }
                 Event::Copy if !editing_text && crate::motion::timeline::copy_keys(&mut self.app, ctx) => {}
                 Event::Paste(_) if !editing_text && crate::motion::timeline::paste_keys(&mut self.app, ctx) => {}
                 Event::Copy if !editing_text => {
@@ -445,7 +466,31 @@ impl Shell {
                         }
                     }
                 }
-                Event::Key { key, pressed: true, modifiers, .. } => {
+                Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
+                    let key = if modifiers.shift || modifiers.alt {
+                        match physical_key {
+                            Some(
+                                k @ (Key::Num0
+                                | Key::Num1
+                                | Key::Num2
+                                | Key::Num3
+                                | Key::Num4
+                                | Key::Num5
+                                | Key::Num6
+                                | Key::Num7
+                                | Key::Num8
+                                | Key::Num9
+                                | Key::Comma
+                                | Key::Period
+                                | Key::Quote
+                                | Key::Backslash
+                                | Key::Slash),
+                            ) => k,
+                            _ => key,
+                        }
+                    } else {
+                        key
+                    };
                     if editing_text {
                         continue;
                     }
@@ -458,12 +503,16 @@ impl Shell {
 
     fn key(&mut self, ctx: &Context, key: Key, m: egui::Modifiers) {
         let app = &mut self.app;
-        let cmd = m.command;
+        let cmd = m.command || m.ctrl;
         if app.motion.enabled && crate::motion::timeline::key(app, key, m) {
+            return;
+        }
+        if shortcuts::design_key(app, ctx, key, m) {
             return;
         }
         if cmd {
             let act = match (key, m.shift, m.alt) {
+                (Key::R, false, false) => Some(Action::RenameLayer),
                 (Key::E, false, _) => Some(Action::Flatten),
                 (Key::O, false, true) => Some(Action::OutlineStroke),
                 (Key::J, false, false) => Some(Action::VectorJoin),
@@ -478,9 +527,14 @@ impl Shell {
                 (Key::G, false, false) => Some(Action::Group),
                 (Key::G, true, _) => Some(Action::Ungroup),
                 (Key::G, false, true) => Some(Action::FrameSelection),
+                (Key::K, false, true) if m.mac_cmd && m.ctrl => Some(Action::GoToMain),
                 (Key::K, false, true) => Some(Action::CreateComponent),
                 (Key::B, false, true) => Some(Action::Detach),
                 (Key::K, true, false) => Some(Action::CombineVariants),
+                (Key::K, true, true) => {
+                    app.go_to_main_with_return();
+                    None
+                }
                 (Key::A, true, false) => Some(Action::SelectInverse),
                 (Key::A, false, true) => Some(Action::SelectMatching),
                 (Key::A, false, _) => Some(Action::SelectAll),
@@ -634,6 +688,9 @@ impl Shell {
             Key::A if m.shift => menus::run(app, ctx, Action::AutoLayout),
             Key::R if m.shift => menus::run(app, ctx, Action::ToggleRulers),
             Key::Quote if m.shift => menus::run(app, ctx, Action::TogglePixelGrid),
+            // Quick insert (Figma Shift+I) and Multi-edit variants (Q).
+            Key::I if m.shift && !app.is_board() => app.ui.quick_insert = Some(String::new()),
+            Key::Q if !m.shift && !m.alt && app.multi_edit_available() => app.toggle_multi_edit(),
             k => {
                 if !m.alt {
                     let tool = if app.is_board() { Tool::from_key_board(k, m.shift) } else { Tool::from_key(k, m.shift) };
@@ -671,7 +728,10 @@ impl Shell {
         let p = ui.painter();
         let font = theme::font_body();
         let text = crate::i18n::tr_text(&t.text);
-        let w = widgets::text_width(p, &text, &font) + 48.0;
+        let action = t.action;
+        let label = action.map(|_| crate::i18n::tr_text("Show instances"));
+        let btn_w = label.as_ref().map_or(0.0, |l| widgets::text_width(p, l, &font) + 24.0 + 8.0);
+        let w = widgets::text_width(p, &text, &font) + 48.0 + btn_w;
         let r = Rect::from_center_size(
             Pos2::new(screen.center().x, screen.bottom() - theme::TOAST_BOTTOM - theme::TOAST_HEIGHT / 2.0),
             Vec2::new(w, theme::TOAST_HEIGHT),
@@ -679,7 +739,20 @@ impl Shell {
         widgets::elevation_shadow(p, r, theme::TOAST_RADIUS);
         p.rect_filled(r, theme::cr(theme::TOAST_RADIUS), theme::BG_MENU);
         p.circle_filled(Pos2::new(r.left() + 16.0, r.center().y), 4.0, if t.error { theme::DANGER } else { theme::BG_BRAND });
-        p.text(Pos2::new(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, text, font, theme::TEXT);
+        p.text(Pos2::new(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, text, font.clone(), theme::TEXT);
+        if let (Some(action), Some(label)) = (action, label) {
+            let b = Rect::from_min_size(Pos2::new(r.right() - btn_w - 8.0, r.center().y - 14.0), Vec2::new(btn_w, 28.0));
+            widgets::record(ui, "toast-action", b);
+            let resp = ui.interact(b, ui.id().with("toast-action"), egui::Sense::click());
+            p.rect_filled(b, theme::cr(theme::RADIUS_MEDIUM), if resp.hovered() { theme::BG_TERTIARY } else { theme::BG_SECONDARY });
+            p.text(b.center(), Align2::CENTER_CENTER, label, font, theme::TEXT);
+            if resp.clicked() {
+                self.app.toast = None;
+                match action {
+                    crate::app::ToastAction::ShowInstances(main) => self.app.select_instances_of(main),
+                }
+            }
+        }
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
     }
 }
@@ -694,6 +767,35 @@ impl eframe::App for Shell {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.app.plugins.open {
             return;
+        }
+        if self.app.canvas.text.is_none()
+            && !self.app.is_deck()
+            && !self.app.is_board()
+            && self.app.home.is_none()
+            && self.app.dialog.is_none()
+            && self.app.proto.present.is_none()
+            && self.app.ui.menu.is_none()
+            && self.app.ui.ctx_menu.is_none()
+            && self.app.ui.quick_insert.is_none()
+            && self.app.ui.comp_dialog.is_none()
+            && !self.app.vars.open
+            && !self.app.libs.open
+            && self.app.history.save_modal.is_none()
+            && self.app.dev.compare.is_none()
+            && !self.app.updater.dialog
+            && !ctx.egui_wants_keyboard_input()
+        {
+            raw.events.retain(|ev| {
+                if let Event::Key { key: Key::Tab, pressed, modifiers, .. } = ev {
+                    if !modifiers.command && !modifiers.alt && !modifiers.ctrl {
+                        if *pressed {
+                            shortcuts::design_key(&mut self.app, ctx, Key::Tab, *modifiers);
+                        }
+                        return false;
+                    }
+                }
+                true
+            });
         }
         let Some(sess) = self.app.canvas.text.as_mut() else { return };
         if ctx.memory(|m| m.focused()).is_some() {
@@ -1011,12 +1113,15 @@ impl Shell {
             crate::collab::ui::banner(&mut self.app, ui, canvas_rect);
             self.context_menu(ui, canvas_rect);
             menus::show(&mut self.app, &ctx);
+            panels::context::cursor_chat(&mut self.app, &ctx);
             panels::context::show(&mut self.app, &ctx);
             // the floating panel (or only the inspector's binding picker when closed)
             crate::variables::view::show(&mut self.app, ui, full);
         }
         crate::home::dialog::show(&mut self.app, &ctx);
         crate::history::modal::show(&mut self.app, &ctx);
+        crate::panels::comp_dialogs::quick_insert(&mut self.app, &ctx);
+        crate::panels::comp_dialogs::canvas_pills(&mut self.app, &ctx);
         crate::dev::compare::show(&mut self.app, &ctx);
         crate::libraries::show(&mut self.app, &ctx);
         crate::plugins::ui::show(&mut self.app, &ctx);

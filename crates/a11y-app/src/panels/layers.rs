@@ -75,7 +75,9 @@ pub fn flatten(doc: &Document, page: NodeId, expanded: &HashSet<NodeId>) -> Vec<
         }
         for c in n.children.iter().rev() {
             let Some(cn) = doc.get(*c) else { continue };
-            let has = !cn.children.is_empty() && !matches!(cn.kind, NodeKind::Table(_));
+            // "Simplify all instances": the instance is listed without its inner layers.
+            let simplified = matches!(cn.kind, NodeKind::Instance { .. }) && a11y_doc::is_top_instance(cn) && a11y_doc::instance_is_simplified(doc, *c);
+            let has = !cn.children.is_empty() && !matches!(cn.kind, NodeKind::Table(_)) && !simplified;
             out.push(Row { id: *c, depth, has_children: has });
             if has && expanded.contains(c) {
                 rec(doc, *c, depth + 1, expanded, out);
@@ -169,11 +171,39 @@ pub(crate) fn kind_icon(k: &NodeKind) -> Icon {
     }
 }
 
+pub(crate) fn is_image(n: &a11y_doc::Node) -> bool {
+    matches!(n.kind, NodeKind::Rectangle) && n.fills.iter().any(|paint| matches!(paint.kind, a11y_doc::PaintKind::Image { .. }))
+}
+
+pub(crate) fn paint_node_icon(p: &egui::Painter, n: &a11y_doc::Node, center: Pos2, color: egui::Color32) {
+    if matches!(n.kind, NodeKind::Component(_)) {
+        let d = Vec2::new(0., 6.);
+        let h = Vec2::new(6., 0.);
+        p.add(egui::Shape::convex_polygon(vec![center - d, center + h, center + d, center - h], color, Stroke::NONE));
+        return;
+    }
+    let icon = match &n.kind {
+        NodeKind::Rectangle if is_image(n) => Icon::Image,
+        NodeKind::Frame(fp) if fp.auto_layout.is_some() => match fp.auto_layout.unwrap().direction {
+            a11y_doc::LayoutDirection::Horizontal => Icon::DirHorizontal,
+            a11y_doc::LayoutDirection::Vertical => Icon::DirVertical,
+        },
+        k => kind_icon(k),
+    };
+    paint_layer_icon(p, icon, center, color);
+}
+
 fn paint_layer_icon(p: &egui::Painter, icon: Icon, center: Pos2, color: egui::Color32) {
     let glyph = icons::glyph_rect(center, theme::LAYER_ICON_SIZE, p.ctx().pixels_per_point());
     let point = |x: f32, y: f32| glyph.min + Vec2::new(x, y) * (glyph.width() / 16.0);
     let stroke = Stroke::new(1.25, color);
     match icon {
+        Icon::DirHorizontal | Icon::DirVertical => {
+            let pt = |x, y| if matches!(icon, Icon::DirHorizontal) { point(x, y) } else { point(y, x) };
+            for (x, end) in [(3., 13.), (9.5, 9.)] {
+                p.rect_stroke(Rect::from_two_pos(pt(x, 3.), pt(x + 3.5, end)), 0.6, Stroke::new(1., color), StrokeKind::Inside);
+            }
+        }
         Icon::Frame => {
             for n in [5.5, 10.5] {
                 p.line_segment([point(n, 2.5), point(n, 13.5)], stroke);
@@ -189,7 +219,27 @@ fn paint_layer_icon(p: &egui::Painter, icon: Icon, center: Pos2, color: egui::Co
     }
 }
 
-fn is_component_like(n: &a11y_doc::Node) -> bool {
+pub(crate) fn begin_rename(app: &mut App) {
+    let [id] = app.selection.as_slice() else { return };
+    let id = *id;
+    if !app.can_rename(id) {
+        return;
+    }
+    app.ui.left_collapsed = false;
+    if app.ui.rail == Some(crate::app::RailItem::Assets) {
+        app.ui.rail = None;
+    }
+    app.find.open = false;
+    if app.layers.filter_open && !visible_rows(app).iter().any(|r| r.id == id) {
+        app.layers.filter_open = false;
+    }
+    app.layers.last_sel.clear();
+    app.layers.renaming = Some(id);
+    app.layers.rename_started = false;
+    app.layers.rename_seen = false;
+}
+
+pub(crate) fn is_component_like(n: &a11y_doc::Node) -> bool {
     // Components, instances and every layer inside an instance read as purple.
     matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_) | NodeKind::Instance { .. }) || n.component.source.is_some()
 }
@@ -203,6 +253,11 @@ pub(crate) fn visible_rows(app: &App) -> Vec<Row> {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
+    if app.layers.renaming.is_some_and(|id| !app.can_rename(id)) {
+        app.layers.renaming = None;
+        app.layers.rename_started = false;
+        app.layers.rename_seen = false;
+    }
     // Reveal newly selected layers.
     if app.selection != app.layers.last_sel {
         let sel = app.selection.clone();
@@ -251,18 +306,21 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                 Vec2::new(region.width(), theme::LAYER_ROW_HEIGHT),
             );
             let is_sel = selected.contains(&row.id);
-            let under_sel = !is_sel && {
-                let mut c = node.parent;
-                let mut f = false;
-                while let Some(pp) = c {
-                    if selected.contains(&pp) {
-                        f = true;
-                        break;
-                    }
-                    c = app.doc.get(pp).and_then(|n| n.parent);
+            let component = is_component_like(&node);
+            let mut ancestor = node.parent;
+            let mut selected_depth = None;
+            let mut depth = row.depth;
+            let mut in_component = false;
+            while let Some(parent) = ancestor.and_then(|id| app.doc.get(id)) {
+                depth = depth.saturating_sub(1);
+                if selected.contains(&parent.id) {
+                    selected_depth = Some(depth);
                 }
-                f
-            };
+                in_component |= is_component_like(parent);
+                ancestor = parent.parent;
+            }
+            let under_sel = selected_depth.is_some();
+            let comp = component || in_component;
             let resp = ui.interact(rr, ui.id().with(("layer", row.id.0)), Sense::click_and_drag());
             #[cfg(test)]
             widgets::record(ui, &format!("layer-row-{}", row.id.0), rr);
@@ -280,11 +338,17 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
             }
 
             let indent = row.depth as f32 * theme::LAYER_INDENT;
-            let chev = Rect::from_min_size(Pos2::new(rr.left() + theme::LAYER_CHEVRON_PAD + indent, rr.top() + 4.0), Vec2::splat(theme::LAYER_CHEVRON_BOX));
+            let chev = Rect::from_min_size(Pos2::new(rr.left() + theme::LAYER_CHEVRON_PAD + indent, rr.top() + 4.0), Vec2::new(theme::LAYER_CHEVRON_BOX, 24.));
             if row.has_children {
                 let open = app.layers.expanded.contains(&row.id);
                 let cr = ui.interact(chev, ui.id().with(("chev", row.id.0)), Sense::click());
-                let col = if is_sel || cr.hovered() { theme::ICON } else { theme::ICON_TERTIARY };
+                let col = if cr.hovered() {
+                    theme::ICON
+                } else if is_sel && comp {
+                    theme::TEXT_COMPONENT
+                } else {
+                    theme::ICON_TERTIARY
+                };
                 icons::paint(&p, if open { Icon::ChevronDown } else { Icon::ChevronRight }, chev.center(), 12.0, col);
                 if cr.clicked() {
                     if open {
@@ -294,28 +358,43 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                     }
                 }
             }
-            let comp = is_component_like(&node);
+
             let icon_c = Pos2::new(chev.right() + theme::LAYER_ICON_GAP + theme::LAYER_ICON_SIZE / 2.0, rr.center().y);
-            let icon_col = if comp {
+            let icon_col = if comp && !is_sel {
+                theme::TEXT_COMPONENT.gamma_multiply(if node.visible { 0.62 } else { 0.36 })
+            } else if comp {
                 theme::TEXT_COMPONENT
             } else if is_sel {
                 theme::ICON
             } else {
                 theme::ICON_TERTIARY
             };
-            let icon = match &node.kind {
-                NodeKind::Rectangle if node.fills.iter().any(|paint| matches!(paint.kind, a11y_doc::PaintKind::Image { .. })) => Icon::Image,
-                kind => kind_icon(kind),
-            };
-            paint_layer_icon(&p, icon, icon_c, icon_col);
+            if matches!(node.kind, NodeKind::Component(_)) {
+                paint_node_icon(&p, &node, icon_c, icon_col);
+            } else {
+                let icon = match &node.kind {
+                    NodeKind::Rectangle if node.fills.iter().any(|paint| matches!(paint.kind, a11y_doc::PaintKind::Image { .. })) => Icon::Image,
+                    kind => kind_icon(kind),
+                };
+                paint_layer_icon(&p, icon, icon_c, icon_col);
+            }
 
             let text_left = icon_c.x + theme::LAYER_ICON_SIZE / 2.0 + 6.0;
             let toggles_w = theme::LAYER_TOGGLE_SIZE * 2.0 + 8.0;
-            let text_right = rr.right() - toggles_w;
-            let tcol = if !node.visible {
+            let text_right = rr.right() - if row_hot || node.locked || !node.visible { toggles_w } else { 12. };
+            let name_hit = Rect::from_min_max(Pos2::new(text_left - 3., rr.top()), Pos2::new(text_right, rr.bottom()));
+            #[cfg(test)]
+            widgets::record(ui, &format!("layer-name-{}", row.id.0), name_hit);
+            #[cfg(test)]
+            widgets::record(ui, &format!("layer-icon-{}", row.id.0), Rect::from_center_size(icon_c, Vec2::splat(theme::LAYER_ICON_SIZE)));
+            let tcol = if comp {
+                if node.visible {
+                    theme::TEXT_COMPONENT
+                } else {
+                    theme::TEXT_COMPONENT.gamma_multiply(0.6)
+                }
+            } else if !node.visible {
                 theme::TEXT_TERTIARY
-            } else if comp {
-                theme::TEXT_COMPONENT
             } else {
                 theme::TEXT
             };
@@ -323,13 +402,18 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                 let id = ui.id().with(("layer-rename", row.id.0));
                 let tr = Rect::from_min_max(Pos2::new(text_left - 4.0, rr.top() + 4.0), Pos2::new(rr.right() - 8.0, rr.bottom() - 4.0));
                 p.rect_filled(tr, theme::cr(theme::RADIUS_SMALL), theme::BG);
-                p.rect_stroke(tr, theme::cr(theme::RADIUS_SMALL), Stroke::new(1.0, theme::BORDER_SELECTED), StrokeKind::Inside);
+                p.rect_stroke(
+                    tr,
+                    theme::cr(theme::RADIUS_SMALL),
+                    Stroke::new(1.0, if comp { theme::COMPONENT } else { theme::BORDER_SELECTED }),
+                    StrokeKind::Inside,
+                );
                 if !app.layers.rename_started {
                     ui.memory_mut(|m| m.request_focus(id));
                     app.layers.rename_started = true;
                     app.layers.rename_seen = false;
                 }
-                let res = field::edit_text(ui, tr, id, &node.name.clone(), theme::font_body(), theme::TEXT, 4.0);
+                let res = field::edit_text(ui, tr, id, &node.name, theme::font_body(), if comp { theme::TEXT_COMPONENT } else { theme::TEXT }, 4.0);
                 let focused = ui.memory(|m| m.has_focus(id));
                 if focused {
                     app.layers.rename_seen = true;
@@ -343,7 +427,11 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                     app.layers.rename_seen = false;
                 }
             } else {
-                let shown = widgets::elide(&p, &node.name, &theme::font_body(), (text_right - text_left).max(10.0));
+                // Variants read like Figma's layers panel: `Ischecked=True, Mobile`.
+                let compact = filter.is_none() && a11y_doc::set_of_variant(&app.doc, node.id).is_some();
+                let label = compact.then(|| a11y_doc::variant_layer_label(&node.name));
+                let label = label.as_deref().unwrap_or(&node.name);
+                let shown = widgets::elide(&p, label, &theme::font_body(), (text_right - text_left).max(10.0));
                 if let Some(m) = &filter {
                     let ranges = crate::find::filter::highlights(m, &shown);
                     crate::find::filter::paint_highlights(&p, &shown, &ranges, text_left, rr, &theme::font_body(), text_right);
@@ -354,7 +442,7 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
             // Visibility / lock toggles (visible on hover or when active).
             let eye = Rect::from_min_size(Pos2::new(rr.right() - 8.0 - theme::LAYER_TOGGLE_SIZE, rr.top() + 4.0), Vec2::splat(theme::LAYER_TOGGLE_SIZE));
             let lock = eye.translate(Vec2::new(-theme::LAYER_TOGGLE_SIZE, 0.0));
-            if row_hot || !node.visible {
+            if app.layers.renaming != Some(row.id) && (row_hot || !node.visible) {
                 let er = ui.interact(eye, ui.id().with(("eye", row.id.0)), Sense::click());
                 icons::paint(
                     &p,
@@ -367,7 +455,7 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                     app.toggle_visible(row.id);
                 }
             }
-            if row_hot || node.locked {
+            if app.layers.renaming != Some(row.id) && (row_hot || node.locked) {
                 let lr = ui.interact(lock, ui.id().with(("lock", row.id.0)), Sense::click());
                 icons::paint(
                     &p,
@@ -399,7 +487,11 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                 if focus {
                     app.select_only(row.id);
                     app.layers.anchor = Some(row.id);
-                    app.fit_selection();
+                    if pointer.is_some_and(|pos| name_hit.contains(pos)) {
+                        begin_rename(app);
+                    } else {
+                        app.fit_selection();
+                    }
                 } else if mods.shift {
                     let anchor = app.layers.anchor.and_then(|a| rows.iter().position(|r| r.id == a)).unwrap_or(i);
                     let (a, b) = (anchor.min(i), anchor.max(i));
