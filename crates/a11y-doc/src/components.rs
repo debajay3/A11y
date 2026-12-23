@@ -379,30 +379,77 @@ pub fn rename_variant_layer(doc: &Document, id: NodeId, input: &str) -> Option<C
     let mut node = doc.get(id)?.clone();
     let mut pairs = parse_variant_name(&node.name);
     let mut used = BTreeSet::new();
+    // Figma: a new `Key=Value` in a variant's name adds a variant property to the set; every
+    // other variant takes the same value, so all names stay valid.
+    let mut added: Vec<(String, String)> = Vec::new();
+    // New properties need Figma's full form (every part `Key=Value`); bare values are positional.
+    let full_form = input.split(',').all(|p| p.contains('='));
     for (i, part) in input.split(',').enumerate() {
         let (k, v) = match part.split_once('=') {
             Some((k, v)) => (k.trim().to_owned(), v.trim()),
             None => (pairs.get(i)?.0.clone(), part.trim()),
         };
-        if !valid_variant_word(v) || !used.insert(k.clone()) {
+        if !valid_variant_word(&k) || !valid_variant_word(v) || !used.insert(k.clone()) {
             return None;
         }
-        pairs.iter_mut().find(|(key, _)| *key == k)?.1 = v.into();
-    }
-    node.name = variant_name(&pairs);
-    let names: Vec<_> =
-        components_of(doc, set_id).into_iter().filter_map(|c| doc.get(c)).map(|n| if n.id == id { node.name.clone() } else { n.name.clone() }).collect();
-    set.component.props = variant_props_from(&set, &names);
-    let mut cmds = vec![Command::Update { node: Box::new(node) }, Command::Update { node: Box::new(set) }];
-    for inst in instances_of(doc, id) {
-        let mut n = doc.get(inst)?.clone();
-        for (key, value) in &pairs {
-            if let Some(PropValue::Variant(old)) = n.component.values.get_mut(key) {
-                *old = value.clone();
+        match pairs.iter_mut().find(|(key, _)| *key == k) {
+            Some(pair) => pair.1 = v.into(),
+            None if !full_form => return None,
+            None => {
+                pairs.push((k.clone(), v.into()));
+                added.push((k, v.into()));
             }
         }
-        if Some(&n) != doc.get(inst) {
+    }
+    node.name = variant_name(&pairs);
+    let mut renamed: Vec<(NodeId, String)> = Vec::new();
+    for c in components_of(doc, set_id) {
+        let Some(n) = doc.get(c) else { continue };
+        if c == id {
+            renamed.push((c, node.name.clone()));
+            continue;
+        }
+        let mut other = parse_variant_name(&n.name);
+        for (k, v) in &added {
+            if !other.iter().any(|(ok, _)| ok == k) {
+                other.push((k.clone(), v.clone()));
+            }
+        }
+        // Two variants can't share the same combination (Figma shows a conflict).
+        if same_variant(&other, &pairs) {
+            return None;
+        }
+        renamed.push((c, variant_name(&other)));
+    }
+    let names: Vec<String> = renamed.iter().map(|(_, n)| n.clone()).collect();
+    set.component.props = variant_props_from(&set, &names);
+    for (k, v) in &added {
+        if let Some(def) = set.component.props.iter_mut().find(|d| d.name == *k) {
+            def.default = PropValue::Variant(v.clone());
+        }
+    }
+    let mut cmds = vec![Command::Update { node: Box::new(node) }, Command::Update { node: Box::new(set) }];
+    for (c, name) in &renamed {
+        if *c != id && doc.get(*c).is_some_and(|n| n.name != *name) {
+            let mut n = doc.get(*c)?.clone();
+            n.name = name.clone();
             cmds.push(Command::Update { node: Box::new(n) });
+        }
+    }
+    // Instances follow their variant's new values.
+    for (c, name) in &renamed {
+        let values = parse_variant_name(name);
+        for inst in instances_of(doc, *c) {
+            let mut n = doc.get(inst)?.clone();
+            for (key, value) in &values {
+                let changed = *c == id || added.iter().any(|(k, _)| k == key);
+                if changed {
+                    n.component.values.insert(key.clone(), PropValue::Variant(value.clone()));
+                }
+            }
+            if Some(&n) != doc.get(inst) {
+                cmds.push(Command::Update { node: Box::new(n) });
+            }
         }
     }
     Some(Command::Batch(cmds))
@@ -1506,10 +1553,22 @@ pub fn combine_as_variants(doc: &mut Document, components: &[NodeId]) -> Command
     let index = doc.get(parent).and_then(|p| p.children.iter().position(|c| *c == first)).unwrap_or(0);
 
     let mut names: Vec<String> = Vec::new();
+    let mut prefixes: Vec<String> = Vec::new();
     let mut defs: Vec<(String, Vec<String>)> = Vec::new();
     for id in &comps {
         let n = doc.get(*id).unwrap();
         let mut pairs = parse_variant_name(&n.name);
+        if pairs.is_empty() && n.name.contains('/') {
+            // Figma: `Button/Primary/Large` → set "Button", Variant=Primary, Property 2=Large.
+            let parts: Vec<&str> = n.name.split('/').map(str::trim).filter(|p| !p.is_empty()).collect();
+            if parts.len() > 1 {
+                prefixes.push(parts[0].to_string());
+                for (i, v) in parts[1..].iter().enumerate() {
+                    let key = if i == 0 { "Variant".to_string() } else { format!("Property {}", i + 1) };
+                    pairs.push((key, (*v).to_string()));
+                }
+            }
+        }
         if pairs.is_empty() {
             pairs.push(("Property 1".to_string(), n.name.clone()));
         }
@@ -1559,7 +1618,13 @@ pub fn combine_as_variants(doc: &mut Document, components: &[NodeId]) -> Command
     let sid = doc.alloc_id();
     let mut set = Node::new(sid, NodeKind::ComponentSet(FrameProps::default()));
     let base = doc.get(first).unwrap().name.clone();
-    set.name = if parse_variant_name(&base).is_empty() { base } else { "Component set".to_string() };
+    set.name = if prefixes.len() == comps.len() && prefixes.iter().all(|p| *p == prefixes[0]) {
+        prefixes[0].clone()
+    } else if parse_variant_name(&base).is_empty() {
+        base
+    } else {
+        "Component set".to_string()
+    };
     set.transform = Affine::translate(origin.x, origin.y);
     set.size = Vec2::new(max_x + PAD, total_h);
     set.fills = Vec::new();
@@ -2555,6 +2620,62 @@ mod tests {
         let set = f.d.get(f.comp).unwrap().parent.unwrap();
         let small = f.comp;
         (f, set, small, big)
+    }
+
+    #[test]
+    fn typing_a_new_key_in_a_variant_name_creates_a_property() {
+        let (mut f, set, small, big) = variant_fixture();
+        let inst_cmd = create_instance(&mut f.d, big, f.page, Vec2::ZERO);
+        apply(&mut f.d, inst_cmd);
+        let inst = *f.d.get(f.page).unwrap().children.last().unwrap();
+        let cmd = rename_variant_layer(&f.d, small, "Size=Small, State=Hover").expect("rename");
+        apply(&mut f.d, cmd);
+        assert_eq!(f.d.get(small).unwrap().name, "Size=Small, State=Hover");
+        // Every other variant gets the new property with the same value.
+        assert_eq!(f.d.get(big).unwrap().name, "Size=Large, State=Hover");
+        let def = f.d.get(set).unwrap().component.props.iter().find(|d| d.name == "State").cloned().expect("State property");
+        assert!(matches!(&def.kind, PropKind::Variant { options } if options == &vec!["Hover".to_string()]));
+        assert_eq!(def.default, PropValue::Variant("Hover".into()));
+        assert_eq!(f.d.get(inst).unwrap().component.values.get("State"), Some(&PropValue::Variant("Hover".into())));
+        // Then a value on its own changes only that variant.
+        let cmd = rename_variant_layer(&f.d, small, "Size=Small, State=Default").expect("rename");
+        apply(&mut f.d, cmd);
+        assert_eq!(f.d.get(big).unwrap().name, "Size=Large, State=Hover");
+        let def = f.d.get(set).unwrap().component.props.iter().find(|d| d.name == "State").cloned().unwrap();
+        assert!(matches!(&def.kind, PropKind::Variant { options } if options.contains(&"Default".to_string()) && options.contains(&"Hover".to_string())));
+    }
+
+    #[test]
+    fn a_variant_rename_that_duplicates_another_variant_is_refused() {
+        let (f, _set, small, _big) = variant_fixture();
+        assert!(rename_variant_layer(&f.d, small, "Size=Large").is_none());
+        assert!(rename_variant_layer(&f.d, small, "Large").is_none());
+        assert!(rename_variant_layer(&f.d, small, "Size=").is_none());
+        assert!(rename_variant_layer(&f.d, small, "=Hover").is_none());
+    }
+
+    #[test]
+    fn combining_slash_named_components_makes_figma_properties() {
+        let mut f = fx();
+        let mut ids = vec![f.comp];
+        let mut first = f.d.get(f.comp).unwrap().clone();
+        first.name = "Button/Primary/Large".into();
+        apply(&mut f.d, Command::Update { node: Box::new(first) });
+        let id = f.d.alloc_id();
+        let mut n = Node::frame(id, Rect::new(0.0, 200.0, 100.0, 40.0));
+        n.name = "Button/Secondary/Small".into();
+        let n = f.d.insert(f.page, n).unwrap();
+        let c = create_component(&mut f.d, n);
+        apply(&mut f.d, c);
+        ids.push(n);
+        let c = combine_as_variants(&mut f.d, &ids);
+        apply(&mut f.d, c);
+        let set = f.d.get(f.comp).unwrap().parent.unwrap();
+        assert_eq!(f.d.get(set).unwrap().name, "Button");
+        assert_eq!(f.d.get(f.comp).unwrap().name, "Variant=Primary, Property 2=Large");
+        assert_eq!(f.d.get(n).unwrap().name, "Variant=Secondary, Property 2=Small");
+        let names: Vec<_> = f.d.get(set).unwrap().component.props.iter().map(|d| d.name.clone()).collect();
+        assert!(names.contains(&"Variant".to_string()) && names.contains(&"Property 2".to_string()));
     }
 
     #[test]

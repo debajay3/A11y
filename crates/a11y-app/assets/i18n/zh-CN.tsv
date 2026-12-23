@@ -501,6 +501,6 @@ Component set	组件集
 Crop	裁剪
 Done	完成
 Original size	原始尺寸
-Enter variant values in order. Rename properties in the component set.	请按顺序输入变体值。如需重命名属性，请在组件集中操作。
+Use Property=Value, Property=Value. Two variants can't have the same values.	请使用 属性=值, 属性=值 的格式。两个变体不能拥有相同的值。
 From this file	来自此文件
 Missing component	组件缺失

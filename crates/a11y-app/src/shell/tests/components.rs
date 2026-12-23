@@ -1087,3 +1087,22 @@ fn duplicating_a_variant_places_an_instance_next_to_its_set() {
     let w = s.app().doc.world_transform(copy);
     assert!((w.tx - at.tx).abs() <= crate::theme::PASTE_OFFSET + 0.5 && (w.ty - at.ty).abs() <= crate::theme::PASTE_OFFSET + 0.5, "stays where the variant is");
 }
+
+#[test]
+fn renaming_a_variant_layer_with_a_new_key_adds_a_property_to_the_set() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    s.shell.app.selection = vec![main];
+    s.shell.app.add_variant_from(main);
+    let set = a11y_doc::set_of_variant(&s.app().doc, main).expect("set");
+    let name = s.app().doc.get(main).unwrap().name.clone();
+    s.shell.app.rename(main, &format!("{name}, Type=Primary"));
+    assert_eq!(s.app().doc.get(main).unwrap().name, format!("{name}, Type=Primary"));
+    assert!(s.app().doc.get(set).unwrap().component.props.iter().any(|d| d.name == "Type"));
+    for v in s.app().doc.get(set).unwrap().children.clone() {
+        assert!(s.app().doc.get(v).unwrap().name.ends_with("Type=Primary"), "every variant gets the new property");
+    }
+    assert!(s.shell.app.undo());
+    assert_eq!(s.app().doc.get(main).unwrap().name, name);
+    assert!(!s.app().doc.get(set).unwrap().component.props.iter().any(|d| d.name == "Type"));
+}

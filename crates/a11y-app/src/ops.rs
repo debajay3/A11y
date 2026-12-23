@@ -1088,7 +1088,7 @@ impl App {
                     self.run_tx(tx);
                 }
             } else {
-                self.show_toast("Enter variant values in order. Rename properties in the component set.", true);
+                self.show_toast("Use Property=Value, Property=Value. Two variants can't have the same values.", true);
             }
             return;
         }
