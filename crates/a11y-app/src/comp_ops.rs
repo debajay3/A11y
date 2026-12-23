@@ -67,7 +67,7 @@ impl App {
         let mut out = Vec::new();
         for id in self.top_selection() {
             let inst = match self.doc.get(id).map(|n| &n.kind) {
-                Some(NodeKind::Instance { .. }) if self.doc.get(id).is_some_and(is_top_instance) => Some(id),
+                Some(NodeKind::Instance { .. }) if self.doc.get(id).is_some_and(|n| is_top_instance(n) || instance_component(n).is_some()) => Some(id),
                 _ => instance_root_of(&self.doc, id),
             };
             if let Some(i) = inst {

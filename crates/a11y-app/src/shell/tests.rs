@@ -1425,7 +1425,8 @@ fn layer_component_branch_selection_and_labels() {
     let last = s.rect_of(&format!("layer-row-{}", ids[2].0));
     assert!(s.shapes.iter().any(|item| matches!(&item.shape,egui::Shape::Rect(r) if r.rect==row.shrink2(Vec2::new(0.,4.)) && r.fill==theme::BG_SELECTED)));
     assert!(s.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Rect(r) if r.rect.contains(last.center()) && r.rect.width()==last.width() && r.fill==theme::BG_SELECTED_SECONDARY)));
-    for label in ["Variant2", "Content"] {
+    // Variants show their full Property=Value name, as in Figma's layers panel.
+    for label in ["Property 1=Variant2", "Content"] {
         assert!(s.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(t) if t.pos.x<320. && t.galley.text()==label && t.override_text_color.unwrap_or(t.fallback_color)==theme::TEXT_COMPONENT)),"{label}");
     }
     assert_eq!(s.app().doc.get(ids[1]).unwrap().name, "Property 1=Variant2");

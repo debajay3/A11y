@@ -1106,3 +1106,138 @@ fn renaming_a_variant_layer_with_a_new_key_adds_a_property_to_the_set() {
     assert_eq!(s.app().doc.get(main).unwrap().name, name);
     assert!(!s.app().doc.get(set).unwrap().component.props.iter().any(|d| d.name == "Type"));
 }
+
+/// "Wrap": a new main component holding an instance of "Primary button"; plus one Wrap
+/// instance on the page. Returns (button main, wrap main, nested button in main, wrap instance).
+fn nested_wrap(s: &mut Sim) -> (NodeId, NodeId, NodeId, NodeId) {
+    let button = s.by_name("Primary button");
+    let page = s.app().page;
+    let d = &mut s.shell.app.doc;
+    let id = d.alloc_id();
+    let mut f = a11y_doc::Node::frame(id, a11y_doc::Rect::new(2000.0, 2000.0, 240.0, 100.0));
+    f.name = "Wrap".into();
+    let wrap = d.insert(page, f).unwrap();
+    let cmd = a11y_doc::create_instance(d, button, wrap, a11y_doc::Vec2::new(20.0, 20.0));
+    cmd.apply(d).unwrap();
+    let nested = *d.get(wrap).unwrap().children.last().unwrap();
+    s.shell.app.selection = vec![wrap];
+    s.shell.app.create_component();
+    let wrap = s.app().selection[0];
+    assert!(matches!(s.app().doc.get(wrap).unwrap().kind, NodeKind::Component(_)));
+    let inst = s.shell.app.insert_instance(wrap, a11y_doc::Vec2::new(3000.0, 3000.0)).expect("wrap instance");
+    (button, wrap, nested, inst)
+}
+
+fn nested_copy(s: &Sim, inst: NodeId) -> NodeId {
+    *s.app().doc.get(inst).unwrap().children.iter().find(|c| matches!(s.app().doc.get(**c).unwrap().kind, NodeKind::Instance { .. })).expect("nested instance copy")
+}
+
+#[test]
+fn nested_instances_follow_their_main_through_both_levels() {
+    let mut s = Sim::new();
+    let (button, _wrap, nested, inst) = nested_wrap(&mut s);
+    let bg_main = child_of(&s.app().doc, button, "Bg");
+    let red = a11y_doc::Paint::solid(a11y_doc::Color::rgb(255, 0, 0));
+    s.shell.app.edit_nodes(&[bg_main], |n| n.fills = vec![red.clone()]);
+    let copy = nested_copy(&s, inst);
+    for holder in [nested, copy] {
+        let bg = child_of(&s.app().doc, holder, "Bg");
+        assert_eq!(s.app().doc.get(bg).unwrap().fills, vec![red.clone()], "button main edit reaches nested copies");
+    }
+}
+
+#[test]
+fn nested_instance_text_override_in_an_outer_instance_survives_main_edits() {
+    let mut s = Sim::new();
+    let (button, wrap, _nested, inst) = nested_wrap(&mut s);
+    let copy = nested_copy(&s, inst);
+    s.shell.app.set_instance_prop(copy, "Label", Some(PropValue::Text("Nested label".into())));
+    let label = child_of(&s.app().doc, copy, "Label");
+    let text = |s: &Sim| match &s.app().doc.get(label).unwrap().kind { NodeKind::Text(t) => t.content.clone(), _ => String::new() };
+    assert_eq!(text(&s), "Nested label");
+    // Edits to both mains keep the override.
+    let bg_main = child_of(&s.app().doc, button, "Bg");
+    s.shell.app.edit_nodes(&[bg_main], |n| n.opacity = 0.5);
+    s.shell.app.edit_nodes(&[wrap], |n| n.opacity = 0.9);
+    assert_eq!(text(&s), "Nested label");
+}
+
+#[test]
+fn nested_instance_can_be_swapped_inside_an_outer_instance() {
+    let mut s = Sim::new();
+    let (_button, wrap, _nested, inst) = nested_wrap(&mut s);
+    // A second component to swap to.
+    let page = s.app().page;
+    let d = &mut s.shell.app.doc;
+    let id = d.alloc_id();
+    let mut f = a11y_doc::Node::frame(id, a11y_doc::Rect::new(4000.0, 0.0, 80.0, 40.0));
+    f.name = "Chip".into();
+    let chip = d.insert(page, f).unwrap();
+    s.shell.app.selection = vec![chip];
+    s.shell.app.create_component();
+    let chip = s.app().selection[0];
+    let copy = nested_copy(&s, inst);
+    s.shell.app.swap_instance(copy, chip);
+    let copy = nested_copy(&s, inst);
+    assert_eq!(a11y_doc::instance_component(s.app().doc.get(copy).unwrap()), Some(chip), "swap applies inside the outer instance");
+    // and survives an edit of the outer main
+    s.shell.app.edit_nodes(&[wrap], |n| n.opacity = 0.8);
+    let copy = nested_copy(&s, inst);
+    assert_eq!(a11y_doc::instance_component(s.app().doc.get(copy).unwrap()), Some(chip));
+}
+
+#[test]
+fn exposed_nested_properties_edit_the_nested_instance_from_the_outer_one() {
+    let mut s = Sim::new();
+    let (_button, wrap, nested, inst) = nested_wrap(&mut s);
+    s.shell.app.set_exposed(wrap, &[nested]);
+    let copies = a11y_doc::exposed_copies(&s.app().doc, inst);
+    assert_eq!(copies.len(), 1, "the outer instance lists the exposed nested instance");
+    s.shell.app.set_instance_prop(copies[0], "Show icon", Some(PropValue::Bool(false)));
+    let icon = child_of(&s.app().doc, copies[0], "Icon");
+    assert!(!s.app().doc.get(icon).unwrap().visible);
+}
+
+#[test]
+fn selecting_a_nested_instance_inside_an_instance_shows_its_properties() {
+    let mut s = Sim::new();
+    let (_button, _wrap, _nested, inst) = nested_wrap(&mut s);
+    let copy = nested_copy(&s, inst);
+    s.shell.app.selection = vec![copy];
+    s.frame(vec![]);
+    s.frame(vec![]);
+    assert!(s.try_rect_of("hdr:Go to main component").is_some() || s.try_rect_of("swap-instance").is_some(), "instance header for the nested instance");
+}
+
+#[test]
+fn component_sets_hug_their_variants_when_one_moves_or_grows() {
+    let mut s = Sim::new();
+    let (set, variant) = button_set(&mut s);
+    let pad = a11y_engine::edit::SET_PADDING;
+    let bounds = |s: &Sim| {
+        let d = &s.app().doc;
+        let kids = d.get(set).unwrap().children.clone();
+        let x0 = kids.iter().map(|c| d.get(*c).unwrap().transform.tx).fold(f32::MAX, f32::min);
+        let y0 = kids.iter().map(|c| d.get(*c).unwrap().transform.ty).fold(f32::MAX, f32::min);
+        let x1 = kids.iter().map(|c| d.get(*c).unwrap().transform.tx + d.get(*c).unwrap().size.x).fold(f32::MIN, f32::max);
+        let y1 = kids.iter().map(|c| d.get(*c).unwrap().transform.ty + d.get(*c).unwrap().size.y).fold(f32::MIN, f32::max);
+        (x0, y0, x1, y1, d.get(set).unwrap().size)
+    };
+    let hugs = |s: &Sim| {
+        let (x0, y0, x1, y1, size) = bounds(s);
+        (x0 - pad).abs() < 0.5 && (y0 - pad).abs() < 0.5 && (size.x - (x1 + pad)).abs() < 0.5 && (size.y - (y1 + pad)).abs() < 0.5
+    };
+    // Move a variant far right, then past the left edge, then make it taller.
+    let on_screen = |s: &Sim| s.app().doc.world_transform(variant).tx;
+    s.shell.app.edit_nodes(&[variant], |n| n.transform.tx += 400.0);
+    assert!(hugs(&s), "grows to the right");
+    let target = on_screen(&s) - 900.0;
+    s.shell.app.edit_nodes(&[variant], |n| n.transform.tx -= 900.0);
+    assert!(hugs(&s), "moves its left edge");
+    assert!((on_screen(&s) - target).abs() < 0.5, "the variant stays where it was put");
+    s.shell.app.edit_nodes(&[variant], |n| n.size.y += 200.0);
+    assert!(hugs(&s), "grows down");
+    // One undo puts the move back, set size included.
+    assert!(s.shell.app.undo());
+    assert!(hugs(&s));
+}

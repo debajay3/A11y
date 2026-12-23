@@ -19,10 +19,11 @@ use egui::{Align2, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 pub(super) fn sections(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
     let Some(n) = app.doc.get(id).cloned() else { return };
     match &n.kind {
-        NodeKind::Instance { .. } if is_top_instance(&n) => {
+        // Any instance, including a nested one inside another instance (Figma shows its own
+        // properties, swap and main-component actions).
+        NodeKind::Instance { .. } if is_top_instance(&n) || instance_component(&n).is_some() => {
             instance_header(app, ui, pane, id);
             instance_props(app, ui, pane, id);
-            overrides_row(app, ui, pane, id);
         }
         NodeKind::Component(_) if set_of_variant(&app.doc, id).is_some() => {
             current_variant(app, ui, pane, id);
@@ -34,9 +35,7 @@ pub(super) fn sections(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) 
             if n.component.slot && is_linked(&n) {
                 slot_section(app, ui, pane, id);
             }
-            if is_linked(&n) {
-                overrides_row(app, ui, pane, id);
-            } else {
+            if !is_linked(&n) {
                 layer_controls(app, ui, pane, id);
             }
         }
@@ -94,22 +93,6 @@ fn instance_header(app: &mut App, ui: &mut Ui, pane: &mut Pane, inst: NodeId) {
         }
     }
     pane.y += 24.;
-    if let Some(desc) = component_description(&app.doc, inst) {
-        let r = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W + 24.0, 18.0);
-        let h = dlg::info_row(ui, r, Icon::Info, theme::TEXT_TERTIARY, &desc);
-        pane.y += h + 8.0;
-    }
-    if let Some(link) = comp.and_then(|c| app.doc.get(props_owner(&app.doc, c))).map(|o| o.component.doc_link.clone()).filter(|l| !l.is_empty()) {
-        let r = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W, 18.0);
-        let resp = ui.interact(r, ui.id().with("doc-link"), Sense::click());
-        let shown = widgets::elide(ui.painter(), &link, &theme::font_small(), r.width() - 20.0);
-        icons::paint(ui.painter(), Icon::Link, Pos2::new(r.left() + 7.0, r.center().y), 12.0, theme::TEXT_BRAND);
-        ui.painter().text(Pos2::new(r.left() + 20.0, r.center().y), Align2::LEFT_CENTER, shown, theme::font_small(), theme::TEXT_BRAND);
-        if resp.clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(link));
-        }
-        pane.y += 26.0;
-    }
     if let Some(desc) = component_description(&app.doc, inst) {
         let r = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W + 24.0, 18.0);
         let h = dlg::info_row(ui, r, Icon::Info, theme::TEXT_TERTIARY, &desc);
@@ -329,31 +312,6 @@ fn boolean_pair(options: &[String]) -> Option<(String, String)> {
     } else {
         None
     }
-}
-
-/// "Changed in this instance" row with a reset button, for instances and the
-/// layers inside them.
-fn overrides_row(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
-    let Some(n) = app.doc.get(id) else { return };
-    let fields: Vec<OverrideField> = n.component.overrides.iter().copied().collect();
-    if fields.is_empty() {
-        return;
-    }
-    let names: Vec<&str> = fields.iter().map(|f| override_name(*f)).collect();
-    let r = pane.rect(theme::SECTION_CONTENT_X, 0.0, 128.0, theme::FIELD_HEIGHT);
-    let shown = widgets::elide(ui.painter(), &format!("Changed: {}", names.join(", ")), &theme::font_body(), r.width());
-    ui.painter().text(Pos2::new(r.left(), r.center().y), Align2::LEFT_CENTER, shown, theme::font_body(), theme::TEXT_SECONDARY);
-    let btn = pane.rect(theme::FIELD_COL_X[1] + 24.0, 0.0, 64.0, theme::FIELD_HEIGHT);
-    widgets::record(ui, "reset-overrides", btn);
-    let resp = ui.interact(btn, ui.id().with("reset-overrides"), Sense::click());
-    ui.painter().rect_filled(btn, theme::cr(theme::RADIUS_MEDIUM), if resp.hovered() { theme::BG_TERTIARY } else { theme::BG_SECONDARY });
-    ui.painter().text(btn.center(), Align2::CENTER_CENTER, "Reset", theme::font_body(), theme::TEXT);
-    if resp.clicked() {
-        app.reset_node_overrides(id, &fields);
-    }
-    row_end(pane);
-    pane.y += 4.0;
-    section_sep(ui, pane, false);
 }
 
 fn override_name(f: OverrideField) -> &'static str {
@@ -785,7 +743,7 @@ pub(super) fn apply_prop_button(app: &mut App, ui: &mut Ui, rect: Rect, id: Node
 /// Controls of a layer inside a main component: the Text row (content + property control) of
 /// a text layer, and the slot row of a slot frame.
 fn layer_controls(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
-    let Some(owner) = layer_owner(&app.doc, id) else { return };
+    let Some(_owner) = layer_owner(&app.doc, id) else { return };
     let Some(n) = app.doc.get(id).cloned() else { return };
     let mut any = false;
     if let NodeKind::Text(t) = &n.kind {

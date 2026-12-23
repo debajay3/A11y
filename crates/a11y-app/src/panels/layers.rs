@@ -424,9 +424,8 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                     app.layers.rename_seen = false;
                 }
             } else {
-                let compact = filter.is_none() && a11y_doc::set_of_variant(&app.doc, node.id).is_some();
-                let label = compact.then(|| a11y_doc::variant_layer_label(&node.name));
-                let label = label.as_deref().unwrap_or(&node.name);
+                // Variants show their full `Property=Value, …` name, as in Figma's layers panel.
+                let label = node.name.as_str();
                 let shown = widgets::elide(&p, label, &theme::font_body(), (text_right - text_left).max(10.0));
                 if let Some(m) = &filter {
                     let ranges = crate::find::filter::highlights(m, &shown);

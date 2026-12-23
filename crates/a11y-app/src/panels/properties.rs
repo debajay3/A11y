@@ -827,7 +827,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     // ---- header: name + quick toggles
     pane.y += theme::RIGHT_SELECTION_HEADER_Y - theme::RIGHT_CONTENT_TOP;
     let is_main = !multi && matches!(n0.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_));
-    let is_inst = !multi && matches!(n0.kind, NodeKind::Instance { .. }) && is_top_instance(&n0);
+    let is_inst = !multi && matches!(n0.kind, NodeKind::Instance { .. }) && (is_top_instance(&n0) || a11y_doc::instance_component(&n0).is_some());
     // A nested instance inside a main component gets "Apply instance swap property".
     let nested_inst = !multi && matches!(n0.kind, NodeKind::Instance { .. }) && super::components::layer_owner(&app.doc, sel[0]).is_some();
     // Header actions, as in Figma: component actions for components and instances, mask for

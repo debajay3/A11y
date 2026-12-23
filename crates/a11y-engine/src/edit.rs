@@ -94,6 +94,70 @@ pub struct Commit {
 
 /// Parents whose children a structural command changes (in `doc` after it applied, or in
 /// the inverse for removed nodes).
+/// Padding between a component set's dashed frame and its variants.
+pub const SET_PADDING: f32 = 24.0;
+
+/// Fits every component set touched by an edit to its variants plus [`SET_PADDING`], moving
+/// the set (not the variants on screen) when they grew past an edge. Sets with auto layout
+/// are left to the layout engine.
+fn hug_component_sets(doc: &mut Document, ed: &mut Edit, touched: &[NodeId]) {
+    let mut sets: Vec<NodeId> = Vec::new();
+    for id in touched {
+        let Some(n) = doc.get(*id) else { continue };
+        if matches!(n.kind, a11y_doc::NodeKind::ComponentSet(_)) {
+            sets.push(*id);
+        } else if let Some(p) = n.parent.filter(|p| doc.get(*p).is_some_and(|p| matches!(p.kind, a11y_doc::NodeKind::ComponentSet(_)))) {
+            sets.push(p);
+        }
+    }
+    sets.sort();
+    sets.dedup();
+    for set in sets {
+        let Some(s) = doc.get(set) else { continue };
+        if s.kind.frame_props().is_some_and(|f| f.auto_layout.is_some()) || s.children.is_empty() {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for c in &s.children {
+            let Some(k) = doc.get(*c) else { continue };
+            let t = k.transform;
+            for (px, py) in [(0.0, 0.0), (k.size.x, 0.0), (0.0, k.size.y), (k.size.x, k.size.y)] {
+                let x = t.a * px + t.c * py + t.tx;
+                let y = t.b * px + t.d * py + t.ty;
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+        if x0 > x1 {
+            continue;
+        }
+        let (dx, dy) = (x0 - SET_PADDING, y0 - SET_PADDING);
+        let size = a11y_doc::Vec2::new(x1 - x0 + 2.0 * SET_PADDING, y1 - y0 + 2.0 * SET_PADDING);
+        let moved = dx.abs() > 1e-3 || dy.abs() > 1e-3;
+        let resized = (size.x - s.size.x).abs() > 1e-3 || (size.y - s.size.y).abs() > 1e-3;
+        if !moved && !resized {
+            continue;
+        }
+        let kids = s.children.clone();
+        if let Some(n) = ed.node(doc, set) {
+            let t = n.transform;
+            n.transform.tx += t.a * dx + t.c * dy;
+            n.transform.ty += t.b * dx + t.d * dy;
+            n.size = size;
+        }
+        if moved {
+            for c in kids {
+                if let Some(k) = ed.node(doc, c) {
+                    k.transform.tx -= dx;
+                    k.transform.ty -= dy;
+                }
+            }
+        }
+    }
+}
+
 fn changed_parents(c: &Command, out: &mut Vec<NodeId>) {
     match c {
         Command::Insert { parent, .. } | Command::Reparent { parent, .. } => out.push(*parent),
@@ -149,6 +213,11 @@ impl Tx {
                 return Ok(report);
             }
         }
+        // Component sets hug their variants (Figma's dashed set frame follows its content).
+        let mut set_parents = Vec::new();
+        self.cmds.iter().chain(self.inverses.iter()).for_each(|c| changed_parents(c, &mut set_parents));
+        set_parents.extend(self.ed.before.keys().copied());
+        hug_component_sets(doc, &mut self.ed, &set_parents);
         let mut updates = self.ed.updates(doc);
         if !self.trusted {
             report.locked_props = crate::components::lock_instance_edits(doc, &self.ed.before, &mut updates);
