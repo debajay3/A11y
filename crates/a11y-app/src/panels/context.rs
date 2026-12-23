@@ -40,6 +40,9 @@ fn select_submenu(has: bool) -> Entry {
 /// Entries given the current selection.
 fn entries(app: &App) -> Vec<Entry> {
     let has = !app.selection.is_empty();
+    if !has && !app.is_board() && !app.is_deck() {
+        return canvas_entries(app);
+    }
     let insts = app.selected_instances();
     let has_inst = !insts.is_empty();
     let any_container =
@@ -59,7 +62,10 @@ fn entries(app: &App) -> Vec<Entry> {
         leaf(MenuItem::new("Create component").shortcut("Ctrl+Alt+K").disabled(!can_create), Action::CreateComponent),
         leaf(MenuItem::new("Combine as variants").shortcut("Ctrl+Shift+K").disabled(!has), Action::CombineVariants),
         leaf(MenuItem::new("Detach instance").shortcut("Ctrl+Alt+B").disabled(!has_inst), Action::Detach),
-        leaf(MenuItem::new("Go to main component").shortcut("Ctrl+Alt+Shift+K").disabled(!has_inst), Action::GoToMain),
+        leaf(
+            MenuItem::new("Go to main component").shortcut(if cfg!(target_os = "macos") { "⌃⌥⌘K" } else { "Ctrl+Alt+Shift+K" }).disabled(!has_inst),
+            Action::GoToMain,
+        ),
         leaf(MenuItem::new("Reset all changes").disabled(!has_inst).sep(), Action::ResetInstance),
         leaf(MenuItem::new("Bring to front").shortcut("Ctrl+Shift+]").disabled(!has), Action::BringToFront),
         leaf(MenuItem::new("Send to back").shortcut("Ctrl+Shift+[").disabled(!has).sep(), Action::SendToBack),
@@ -87,11 +93,13 @@ fn entries(app: &App) -> Vec<Entry> {
     }
     list.push(leaf(MenuItem::new("Generate image…"), Action::AiGenerate));
     list.push(leaf(MenuItem::new("Edit image with AI…").disabled(app.ai_editable().is_none()).sep(), Action::AiEdit));
+    if let [id] = app.selection.as_slice() {
+        let disabled = !app.can_rename(*id);
+        list.push(leaf(MenuItem::new("Rename").shortcut(if cfg!(target_os = "macos") { "⌘R" } else { "Ctrl+R" }).disabled(disabled), Action::RenameLayer));
+    }
     list.push(leaf(MenuItem::new("Delete").shortcut("Del").disabled(!has || app.delete_blocked()), Action::Delete));
-    if cfg!(feature = "enhanced-desktop") {
-        let extras = if !has {
-            canvas_entries(app)
-        } else if matches!(app.selection.as_slice(), [id] if app.doc.get(*id).is_some_and(|node| matches!(node.kind, NodeKind::Frame(_)))) {
+    if cfg!(feature = "design-app") {
+        let extras = if matches!(app.selection.as_slice(), [id] if app.doc.get(*id).is_some_and(|node| matches!(node.kind, NodeKind::Frame(_)))) {
             frame_entries(app)
         } else {
             Vec::new()
@@ -110,10 +118,19 @@ fn canvas_entries(app: &App) -> Vec<Entry> {
     let actions = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
     vec![
         leaf(MenuItem::new("Paste here").disabled(app.read_only()).sep(), Action::PasteHere),
-        leaf(MenuItem::new("Show / Hide sidebar").shortcut(sidebar), Action::ToggleSidebar),
-        leaf(MenuItem::new("Show / Hide comments").shortcut("Shift+C").checked(!app.comments.pins_hidden).sep(), Action::ToggleCommentPins),
+        leaf(MenuItem::new("Show/Hide UI").shortcut(sidebar), Action::ToggleSidebar),
+        leaf(MenuItem::new("Show/Hide comments").shortcut(if cfg!(target_os = "macos") { "⇧C" } else { "Shift+C" }).sep(), Action::ToggleCommentPins),
+        leaf(MenuItem::new("Cursor chat").shortcut("/"), Action::CursorChat),
         leaf(MenuItem::new("Actions…").shortcut(actions), Action::OpenPalette),
-        leaf(MenuItem::new("Plugins"), Action::Plugins),
+        Entry { item: MenuItem::new("Plugins"), act: None, kids: vec![(MenuItem::new("Manage plugins…"), Action::Plugins)] },
+        Entry {
+            item: MenuItem::new("Widgets"),
+            act: None,
+            kids: vec![
+                (MenuItem::new("Insert component…").disabled(app.read_only()), Action::QuickInsert),
+                (MenuItem::new("Browse assets"), Action::BrowseAssets),
+            ],
+        },
     ]
 }
 
@@ -179,7 +196,14 @@ pub fn show(app: &mut App, ctx: &Context) {
             it
         })
         .collect();
-    match popup_tree(ctx, Id::new("selection-menu"), at, 230.0, &list, None) {
+    match popup_tree(
+        ctx,
+        Id::new(if app.selection.is_empty() { "canvas-menu" } else { "selection-menu" }),
+        at,
+        if app.selection.is_empty() { 200. } else { 230. },
+        &list,
+        None,
+    ) {
         TreeResult::Picked(path) => {
             app.ui.ctx_menu = None;
             if let Some(a) = resolve(&entries, &path) {
@@ -204,4 +228,58 @@ pub fn labels(app: &App) -> Vec<String> {
 #[cfg(test)]
 pub fn is_disabled(app: &App, label: &str) -> Option<bool> {
     entries(app).into_iter().find(|e| e.item.label == label).map(|e| e.item.disabled)
+}
+
+/// The draft stays local. Only a submitted message enters transient presence.
+pub fn cursor_chat(app: &mut App, ctx: &Context) {
+    use egui::Key;
+    if app.ui.chat_message.as_ref().is_some_and(|(page, _, end, live)| *end <= app.now || *page != app.page || (*live && !app.collab.connected())) {
+        app.ui.chat_message = None;
+    }
+    if app.ui.chat_input.is_none() && app.ui.chat_message.is_none() {
+        return;
+    }
+    let canvas = app.canvas_rect;
+    let pointer = ctx.pointer_hover_pos().filter(|p| canvas.contains(*p)).unwrap_or(canvas.center());
+    let pos = egui::pos2((pointer.x + 12.).min(canvas.right() - 220.).max(canvas.left()), (pointer.y + 18.).min(canvas.bottom() - 44.).max(canvas.top()));
+    let live = app.collab.connected();
+    let Some(mut draft) = app.ui.chat_input.take() else {
+        if let Some((_, message, end, _)) = &app.ui.chat_message {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((*end - app.now).max(0.)));
+            egui::Area::new(Id::new("cursor-message")).order(egui::Order::Foreground).interactable(false).fixed_pos(pos).show(ctx, |ui| {
+                ui.set_max_width(210.);
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(message.as_str());
+                });
+            });
+        }
+        return;
+    };
+    let cancel = ctx.input(|i| i.key_pressed(Key::Escape) || i.pointer.any_pressed());
+    let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+    egui::Area::new(Id::new("cursor-input")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            let id = Id::new("cursor-draft");
+            let field = ui.add(egui::TextEdit::singleline(&mut draft).id(id).desired_width(190.).char_limit(60).hint_text(if live {
+                "Chat · Enter to send"
+            } else {
+                "Cursor chat · local preview"
+            }));
+            if cancel || enter {
+                field.surrender_focus();
+            } else {
+                field.request_focus();
+            }
+        });
+    });
+    if cancel {
+        return;
+    }
+    if enter {
+        if !draft.trim().is_empty() {
+            app.ui.chat_message = Some((app.page, draft.trim().into(), app.now + 5., live));
+        }
+    } else {
+        app.ui.chat_input = Some(draft);
+    }
 }

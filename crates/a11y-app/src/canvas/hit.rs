@@ -123,11 +123,16 @@ fn hit_in(doc: &Document, parent: NodeId, parent_world: Affine, p: Vec2, tol: f3
 /// are selected as a whole; frames only partly covered are entered.
 pub fn marquee_select(doc: &Document, root: NodeId, r: &Rect) -> Vec<NodeId> {
     let mut out = Vec::new();
-    marquee_in(doc, root, r, &mut out);
+    marquee_in(doc, root, r, &mut out, false);
     out
 }
 
-fn marquee_in(doc: &Document, parent: NodeId, r: &Rect, out: &mut Vec<NodeId>) {
+pub fn deep_marquee(doc: &Document, root: NodeId, r: &Rect) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    marquee_in(doc, root, r, &mut out, true);
+    out
+}
+fn marquee_in(doc: &Document, parent: NodeId, r: &Rect, out: &mut Vec<NodeId>, deep: bool) {
     let Some(pn) = doc.get(parent) else { return };
     for &cid in &pn.children {
         let Some(n) = doc.get(cid) else { continue };
@@ -143,12 +148,12 @@ fn marquee_in(doc: &Document, parent: NodeId, r: &Rect, out: &mut Vec<NodeId>) {
         // a marquee takes a section only when it encloses it; otherwise it picks what is inside
         if matches!(n.kind, NodeKind::BoardSection(_)) && !contained {
             if !hidden {
-                marquee_in(doc, cid, r, out);
+                marquee_in(doc, cid, r, out, deep);
             }
             continue;
         }
-        if n.kind.is_container() && selects_through(&n.kind, &pn.kind) && !contained && !n.children.is_empty() && !hidden {
-            marquee_in(doc, cid, r, out);
+        if n.kind.is_container() && (deep || selects_through(&n.kind, &pn.kind) && !contained) && !n.children.is_empty() && !hidden {
+            marquee_in(doc, cid, r, out, deep);
         } else {
             out.push(cid);
         }

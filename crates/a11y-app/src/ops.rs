@@ -123,6 +123,15 @@ impl App {
 
     /// Spaces three or more selected layers evenly along their dominant axis.
     pub fn distribute_selection(&mut self) -> bool {
+        self.distribute_axis(None)
+    }
+    pub(crate) fn distribute_axis(&mut self, axis: Option<bool>) -> bool {
+        self.arrange_spacing(axis, false)
+    }
+    pub(crate) fn tidy_selection(&mut self) {
+        self.arrange_spacing(None, true);
+    }
+    fn arrange_spacing(&mut self, axis: Option<bool>, tidy: bool) -> bool {
         let tops = self.top_selection();
         if tops.len() < 3 {
             self.show_toast("Select three or more layers to distribute", false);
@@ -130,7 +139,7 @@ impl App {
         }
         let mut items: Vec<(NodeId, Rect)> = tops.iter().map(|i| (*i, world_aabb(&self.doc, *i))).collect();
         let bb = union_all(items.iter().map(|i| i.1)).unwrap_or_default();
-        let horizontal = bb.w >= bb.h;
+        let horizontal = axis.unwrap_or(bb.w >= bb.h);
         #[allow(clippy::type_complexity)] // pair of fn-pointer axis accessors
         let (start, len): (fn(&Rect) -> f32, fn(&Rect) -> f32) = if horizontal { (|r| r.x, |r| r.w) } else { (|r| r.y, |r| r.h) };
         items.sort_by(|a, b| start(&a.1).partial_cmp(&start(&b.1)).unwrap_or(std::cmp::Ordering::Equal));
@@ -138,11 +147,12 @@ impl App {
         let first = start(&items[0].1);
         let last = start(&items[items.len() - 1].1) + len(&items[items.len() - 1].1);
         let gap = (last - first - total) / (items.len() as f32 - 1.0);
+        let gap = if tidy { gap.max(0.) } else { gap };
         let mut tx = Tx::new();
         let mut cursor = first;
         for (id, r) in &items {
             let d = cursor - start(r);
-            let page_delta = if horizontal { v2(d, 0.0) } else { v2(0.0, d) };
+            let page_delta = if horizontal { v2(d, if tidy { bb.y - r.y } else { 0.0 }) } else { v2(if tidy { bb.x - r.x } else { 0.0 }, d) };
             let dp = delta_to_parent(&self.doc, *id, page_delta);
             if let Some(n) = tx.ed.node(&mut self.doc, *id) {
                 n.transform.tx += dp.x;
@@ -386,6 +396,35 @@ impl App {
         tops.iter().all(|id| self.doc.get(*id).is_some_and(|n| is_protected_layer(&self.doc, n))) || !components_in_use(&self.doc, &tops).is_empty()
     }
 
+    /// Number only the copied roots, never matching descendants or linked instances.
+    /// Reserve names across the entire batch in the same undo step as the insert.
+    pub(crate) fn number_copied_frames(&mut self, tx: &mut Tx, ids: &[NodeId]) {
+        if self.is_board() || self.is_deck() {
+            return;
+        }
+        let mut siblings = std::collections::HashMap::new();
+        for &id in ids {
+            let Some(node) = self.doc.get(id) else { continue };
+            if !matches!(node.kind, NodeKind::Frame(_)) || is_linked(node) {
+                continue;
+            }
+            let Some(parent) = node.parent else { continue };
+            let taken = siblings.entry(parent).or_insert_with(|| {
+                self.doc
+                    .get(parent)
+                    .into_iter()
+                    .flat_map(|p| p.children.iter())
+                    .filter_map(|child| self.doc.get(*child).map(|n| n.name.clone()))
+                    .collect::<std::collections::HashSet<_>>()
+            });
+            let name = clipboard::next_frame_name(&node.name, taken);
+            taken.insert(name.clone());
+            if let Some(copy) = tx.ed.node(&mut self.doc, id) {
+                copy.name = name;
+            }
+        }
+    }
+
     pub fn duplicate_selection(&mut self) {
         let tops = self.top_selection();
         if tops.is_empty() {
@@ -404,13 +443,13 @@ impl App {
                     root.transform.tx += theme::PASTE_OFFSET;
                     root.transform.ty += theme::PASTE_OFFSET;
                 }
-                root.name = self.doc.get(id).map(|n| n.name.clone()).unwrap_or_default();
                 new_sel.push(root.id);
             }
             if tx.cmd(&mut self.doc, Command::Insert { parent, index, nodes }).is_ok() {
                 layout::relayout_around(&mut self.doc, &mut tx.ed, parent);
             }
         }
+        self.number_copied_frames(&mut tx, &new_sel);
         self.run_tx(tx);
         self.selection = new_sel;
     }
@@ -427,6 +466,7 @@ impl App {
         let json = clipboard::to_json(&clip);
         self.clip = Some(clip);
         self.paste_count = 0;
+        self.pasted_frames = None;
         json
     }
 
@@ -453,13 +493,63 @@ impl App {
         }
         let clip = system_text.and_then(clipboard::from_json).or_else(|| self.clip.clone());
         if let Some(clip) = clip {
-            self.paste_clip(&clip, at);
+            self.paste_clip(&clip, at, None);
         }
     }
 
-    fn paste_clip(&mut self, clip: &clipboard::Clip, at: Option<Vec2>) {
-        let mut parent = self.container_for_insert();
-        let same_document = clip.source_document.as_deref() == Some(self.clipboard_document().as_str());
+    pub(crate) fn paste_selection_at_target(&mut self, replace: bool) {
+        if self.read_only() {
+            return;
+        }
+        let Some(clip) = self.clip.clone() else { return };
+        let targets = self.top_selection();
+        if targets.is_empty() {
+            self.paste_clip(&clip, None, None);
+            return;
+        }
+        if targets.iter().any(|id| self.doc.get(*id).is_none_or(|n| n.locked || is_protected_layer(&self.doc, n)))
+            || replace && (self.delete_blocked() || !self.library_uses(&targets).is_empty())
+        {
+            return;
+        }
+        let Some(bounds) = self.selection_bounds() else { return };
+        let Some(parent) = self.doc.get(targets[0]).and_then(|n| n.parent) else { return };
+        if targets.iter().any(|id| self.doc.get(*id).and_then(|n| n.parent) != Some(parent)) {
+            return;
+        }
+        if replace
+            && clip.roots.iter().any(|r| {
+                targets.iter().any(|t| (*r == *t || self.doc.is_ancestor(*t, *r)) && self.doc.get(*r).is_some_and(|n| matches!(n.kind, NodeKind::Component(_))))
+            })
+        {
+            return;
+        }
+        self.paste_clip(&clip, Some(v2(bounds.x, bounds.y)), Some((parent, if replace { targets } else { vec![] })));
+    }
+    fn paste_clip(&mut self, clip: &clipboard::Clip, at: Option<Vec2>, target: Option<(NodeId, Vec<NodeId>)>) {
+        let mut parent = target.as_ref().map(|(p, _)| *p).unwrap_or_else(|| self.container_for_insert());
+        let destination = self.clipboard_document();
+        let same_document = clip.source_document.as_deref() == Some(destination.as_str());
+        let frames = !self.is_board() && !self.is_deck() && clip.nodes.first().is_some_and(|n| matches!(n.kind, NodeKind::Frame(_)));
+        // Selection determines placement, but clicking away must not turn a copy back into a move.
+        let previous = self.pasted_frames.as_ref().filter(|last| {
+            last.destination == destination && last.source == clip.source_document && last.roots == clip.roots
+        });
+        let repeat = previous.is_some_and(|last| last.copies == self.selection);
+        let moved = previous
+            .and_then(|last| last.moved)
+            .filter(|id| self.doc.get(*id).is_some())
+            .or_else(|| previous.and_then(|last| last.copies.iter().copied().find(|id| self.doc.get(*id).is_some())));
+        let cut_restored = clip.cut && same_document && clip.roots.iter().any(|id| self.doc.get(*id).is_some());
+        // Pasting a selected frame (or pasting again on its copy) creates siblings.
+        // An explicitly selected different frame still accepts the paste as a child.
+        if frames && target.is_none() && (repeat || same_document && clip.roots == self.selection) {
+            if let Some(p) = self.selection.first().and_then(|id| self.doc.get(*id)?.parent) {
+                if self.selection.iter().all(|id| self.doc.get(*id).and_then(|n| n.parent) == Some(p)) {
+                    parent = p;
+                }
+            }
+        }
         if same_document
             && !clip.cut
             && clip
@@ -532,9 +622,31 @@ impl App {
                 new_sel.push(root);
             }
         }
+        if let Some((_, remove)) = target {
+            if new_sel.len() != clip.roots.len() || new_sel.is_empty() || !components_in_use(&self.doc, &remove).is_empty() {
+                tx.cancel(&mut self.doc);
+                return;
+            }
+            for id in remove {
+                if tx.cmd(&mut self.doc, Command::Remove { id }).is_err() {
+                    tx.cancel(&mut self.doc);
+                    return;
+                }
+            }
+        }
         layout::relayout_around(&mut self.doc, &mut tx.ed, parent);
-        self.paste_count += 1;
+        if !clip.cut || moved.is_some() || cut_restored {
+            self.number_copied_frames(&mut tx, &new_sel);
+        }
         if self.run_tx(tx) {
+            self.paste_count += 1;
+            self.pasted_frames = frames.then(|| clipboard::FramePaste {
+                moved: if clip.cut { moved.or_else(|| new_sel.first().copied()) } else { None },
+                destination,
+                source: clip.source_document.clone(),
+                roots: clip.roots.clone(),
+                copies: new_sel.clone(),
+            });
             self.selection = new_sel;
             if cfg!(feature = "enhanced-desktop") && self.canvas_rect.width() > 0.0 && self.canvas_rect.height() > 0.0 {
                 if let Some(bounds) = self.selection_bounds() {
@@ -710,17 +822,30 @@ impl App {
     /// "Resize to fit" (Figma): shrinks or grows a frame to the bounds of its children,
     /// keeping every child where it is on the canvas. An auto-layout frame hugs its content.
     pub fn resize_to_fit(&mut self, id: NodeId) {
+        self.resize_many_to_fit(&[id]);
+    }
+
+    pub fn resize_many_to_fit(&mut self, ids: &[NodeId]) {
+        let mut tx = Tx::new();
+        for &id in ids {
+            self.fit_in(&mut tx, id);
+        }
+        self.run_tx(tx);
+    }
+
+    fn fit_in(&mut self, tx: &mut Tx, id: NodeId) {
         let Some(n) = self.doc.get(id).cloned() else { return };
-        if n.children.is_empty() || n.kind.frame_props().is_none() {
+        if n.children.is_empty() || (n.kind.frame_props().is_none() && !matches!(n.kind, NodeKind::Section)) || (is_linked(&n) && !in_slot(&self.doc, id)) {
             return;
         }
         if n.kind.frame_props().is_some_and(|f| f.auto_layout.is_some()) {
-            self.edit_nodes(&[id], |n| {
+            if let Some(n) = tx.ed.node(&mut self.doc, id) {
                 if let Some(al) = n.kind.frame_props_mut().and_then(|f| f.auto_layout.as_mut()) {
                     al.primary_sizing = Sizing::Hug;
                     al.counter_sizing = Sizing::Hug;
                 }
-            });
+            }
+            layout::relayout_around(&mut self.doc, &mut tx.ed, id);
             return;
         }
         let (mut lo, mut hi) = (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN));
@@ -735,7 +860,6 @@ impl App {
         if lo.x > hi.x || lo.y > hi.y {
             return;
         }
-        let mut tx = Tx::new();
         for c in &n.children {
             if let Some(k) = tx.ed.node(&mut self.doc, *c) {
                 k.transform = Affine::translate(-lo.x, -lo.y) * k.transform;
@@ -746,7 +870,6 @@ impl App {
             f.size = Vec2::new(hi.x - lo.x, hi.y - lo.y);
         }
         layout::relayout_up(&mut self.doc, &mut tx.ed, id);
-        self.run_tx(tx);
     }
 
     pub fn toggle_auto_layout(&mut self) {
@@ -917,9 +1040,24 @@ impl App {
     }
 
     // ------------------------------------------------------------ naming / flags
+    pub(crate) fn can_rename(&self, id: NodeId) -> bool {
+        !self.read_only() && self.doc.get(id).is_some_and(|n| !n.locked) && !a11y_doc::instance_name_locked(&self.doc, id)
+    }
+
     pub fn rename(&mut self, id: NodeId, name: &str) {
         let name = name.trim().to_string();
-        if name.is_empty() {
+        if name.is_empty() || !self.can_rename(id) || self.doc.get(id).is_none_or(|n| n.name == name) {
+            return;
+        }
+        if a11y_doc::set_of_variant(&self.doc, id).is_some() {
+            if let Some(cmd) = a11y_doc::rename_variant_layer(&self.doc, id, &name) {
+                let mut tx = Tx::new();
+                if tx.cmd(&mut self.doc, cmd).is_ok() {
+                    self.run_tx(tx);
+                }
+            } else {
+                self.show_toast("Enter variant values in order. Rename properties in the component set.", true);
+            }
             return;
         }
         self.edit_nodes(&[id], |n| n.name = name.clone());
@@ -1087,6 +1225,15 @@ impl App {
         self.page = doc.pages[0];
         self.doc = doc;
         self.document_session = uuid::Uuid::new_v4().to_string();
+        self.ui.opacity_key = None;
+        self.ui.picking_color = false;
+        self.ui.annotating = false;
+        self.ui.copied_appearance = None;
+        self.ui.return_to = None;
+        self.ui.confirm_delete_prop = None;
+        self.ui.comp_dialog = None;
+        self.ui.quick_insert = None;
+        self.assets = Default::default();
         self.pasted_components.clear();
         self.decks = Default::default();
         self.hist = History::default();
@@ -1468,5 +1615,60 @@ mod tests {
         assert_eq!(world_aabb(&app.doc, ids[1]).x, 60.0);
         app.selection = ids[..2].to_vec();
         assert!(!app.distribute_selection(), "needs three layers");
+    }
+    #[test]
+    fn frame_copy_after_cut_and_deselect_preserves_only_first_name() {
+        let (mut app, _) = app_with_rects();
+        let id = app.doc.alloc_id();
+        let mut frame = Node::frame(id, Rect::new(0., 0., 120., 90.));
+        frame.name = "Frame 3".into();
+        app.doc.insert(app.page, frame).unwrap();
+        app.select_only(id);
+        let text = app.cut_selection().unwrap();
+        for expected in ["Frame 3", "Frame 4", "Frame 5"] {
+            app.selection.clear();
+            app.paste(Some(&text));
+            let pasted = app.doc.get(app.selection[0]).unwrap();
+            assert_eq!(pasted.parent, Some(app.page));
+            assert_eq!(pasted.name, expected);
+        }
+        assert!(app.undo());
+        app.selection.clear();
+        app.paste(Some(&text));
+        assert_eq!(app.doc.get(app.selection[0]).unwrap().name, "Frame 5");
+    }
+
+    #[test]
+    fn frame_copy_naming_batch_cut_nested_and_padding() {
+        let (mut app, _) = app_with_rects();
+        let mut ids = vec![];
+        for name in ["Frame 1", "Frame 2", "Checkout", "Item009"] {
+            let id = app.doc.alloc_id();
+            let mut n = Node::frame(id, Rect::new(0., 0., 120., 90.));
+            n.name = name.into();
+            app.doc.insert(app.page, n).unwrap();
+            ids.push(id);
+        }
+        let child = app.doc.alloc_id();
+        let mut inner = Node::frame(child, Rect::new(0., 0., 12., 9.));
+        inner.name = "Frame 1".into();
+        app.doc.insert(ids[0], inner).unwrap();
+        app.selection = ids.clone();
+        app.duplicate_selection();
+        let names: Vec<_> = app.selection.iter().map(|id| app.doc.get(*id).unwrap().name.as_str()).collect();
+        assert_eq!(names, ["Frame 3", "Frame 4", "Checkout 2", "Item010"]);
+        let copy = app.doc.get(app.selection[0]).unwrap();
+        assert_eq!(app.doc.get(copy.children[0]).unwrap().name, "Frame 1");
+        app.select_only(ids[2]);
+        let text = app.cut_selection().unwrap();
+        app.paste(Some(&text));
+        assert_eq!(app.doc.get(app.selection[0]).unwrap().name, "Checkout");
+        app.select_only(ids[0]);
+        let text = app.copy_selection().unwrap();
+        app.select_only(ids[1]);
+        app.paste(Some(&text));
+        let nested = app.doc.get(app.selection[0]).unwrap();
+        assert_eq!(nested.name, "Frame 2");
+        assert_eq!(nested.parent, Some(ids[1]));
     }
 }

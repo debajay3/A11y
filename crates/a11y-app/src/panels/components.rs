@@ -43,10 +43,6 @@ pub(super) fn sections(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) 
     }
 }
 
-fn comp_label(doc: &Document, comp: NodeId) -> String {
-    dlg::comp_label(doc, comp)
-}
-
 // ---------------------------------------------------------------- delete protection
 
 /// "This component is used in N designs and can't be deleted." (component spec 06).
@@ -83,29 +79,36 @@ fn protection_row(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
 
 fn instance_header(app: &mut App, ui: &mut Ui, pane: &mut Pane, inst: NodeId) {
     let comp = app.main_of(inst);
-    let label = comp.map(|c| comp_label(&app.doc, c)).unwrap_or_else(|| "Missing component".into());
-    // The component name opens "Swap instance" (search the file's components).
-    // Go to main, reset and the instance menu (⋯) are in the header above.
-    let dd = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W + theme::PANEL_ACTION_BUTTON, theme::FIELD_HEIGHT);
-    widgets::record(ui, "instance-swap", dd);
-    let resp = ui.interact(dd, ui.id().with("instance-swap"), Sense::click());
-    {
-        let p = ui.painter();
-        p.rect_filled(dd, theme::cr(theme::RADIUS_MEDIUM), if resp.hovered() { theme::BG_TERTIARY } else { theme::BG_SECONDARY });
-        p.rect_stroke(dd, theme::cr(theme::RADIUS_MEDIUM), Stroke::new(1.0, theme::CANVAS_COMPONENT.gamma_multiply(0.55)), StrokeKind::Inside);
-        icons::paint(p, Icon::Instance, Pos2::new(dd.left() + 12.0, dd.center().y), 12.0, theme::TEXT_COMPONENT);
-        let shown = widgets::elide(p, &label, &theme::font_menu(), dd.width() - 44.0);
-        p.text(Pos2::new(dd.left() + 24.0, dd.center().y), Align2::LEFT_CENTER, shown, theme::font_menu(), theme::TEXT);
-        icons::paint(p, Icon::ChevronDown, Pos2::new(dd.right() - 12.0, dd.center().y), 12.0, theme::ICON_SECONDARY);
-    }
-    if resp.clicked() {
-        dlg::open_swap(app, dd, inst, None);
-    }
-    pane.y += theme::FIELD_HEIGHT + 8.0;
+    let row = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W, 20.0);
     if let Some(info) = library_instance_info(&app.doc, inst) {
-        let row = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W, 20.0);
         crate::libraries::instance_library_row(ui, row, &info);
-        pane.y += 28.0;
+    } else {
+        let text = if comp.is_some() { "From this file" } else { "Missing component" };
+        ui.painter().text(row.left_center(), Align2::LEFT_CENTER, crate::i18n::tr(text), theme::font_body(), theme::TEXT_SECONDARY);
+    }
+    if comp.is_some() {
+        let go = Rect::from_center_size(Pos2::new(row.right() + 11., row.center().y), Vec2::splat(22.));
+        widgets::record(ui, "hdr:Go to main component", go);
+        if widgets::icon_button(ui, go, ("main-source", inst), Icon::Instance, false, "Go to main component").clicked() {
+            app.go_to_main_with_return();
+        }
+    }
+    pane.y += 24.;
+    if let Some(desc) = component_description(&app.doc, inst) {
+        let r = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W + 24.0, 18.0);
+        let h = dlg::info_row(ui, r, Icon::Info, theme::TEXT_TERTIARY, &desc);
+        pane.y += h + 8.0;
+    }
+    if let Some(link) = comp.and_then(|c| app.doc.get(props_owner(&app.doc, c))).map(|o| o.component.doc_link.clone()).filter(|l| !l.is_empty()) {
+        let r = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W, 18.0);
+        let resp = ui.interact(r, ui.id().with("doc-link"), Sense::click());
+        let shown = widgets::elide(ui.painter(), &link, &theme::font_small(), r.width() - 20.0);
+        icons::paint(ui.painter(), Icon::Link, Pos2::new(r.left() + 7.0, r.center().y), 12.0, theme::TEXT_BRAND);
+        ui.painter().text(Pos2::new(r.left() + 20.0, r.center().y), Align2::LEFT_CENTER, shown, theme::font_small(), theme::TEXT_BRAND);
+        if resp.clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(link));
+        }
+        pane.y += 26.0;
     }
     if let Some(desc) = component_description(&app.doc, inst) {
         let r = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W + 24.0, 18.0);
@@ -180,6 +183,7 @@ fn instance_props(app: &mut App, ui: &mut Ui, pane: &mut Pane, inst: NodeId) {
     let defs = prop_defs(&app.doc, comp);
     let nested = exposed_copies(&app.doc, inst);
     if defs.is_empty() && nested.is_empty() {
+        section_sep(ui, pane, false);
         return;
     }
     for def in &defs {
@@ -658,10 +662,9 @@ fn delete_prop_checked(app: &mut App, owner: NodeId, def: &ComponentPropDef) {
             .flat_map(|c| instances_of(&app.doc, *c))
             .filter_map(|i| slot_copy(&app.doc, i, &def.name))
             .any(|s| app.doc.get(s).is_some_and(|n| n.component.overrides.contains(&OverrideField::SlotContent)));
-        let key = (owner, def.name.clone());
-        let confirmed = app.ui.confirm_delete_prop.as_ref() == Some(&key);
+        let confirmed = app.ui.confirm_delete_prop.as_ref().is_some_and(|(id, name, until)| *id == owner && *name == def.name && app.now <= *until);
         if customised && !confirmed {
-            app.ui.confirm_delete_prop = Some(key);
+            app.ui.confirm_delete_prop = Some((owner, def.name.clone(), app.now + 4.0));
             app.show_toast("Instances have custom content in this slot. Click delete again to remove the slot property.", true);
             return;
         }
@@ -812,46 +815,6 @@ fn layer_controls(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
             }
         }
         apply_prop_button(app, ui, btn, id, OverrideField::Characters);
-        row_end(pane);
-        any = true;
-    }
-    if n.component.slot {
-        title(ui, pane, "Slot", None, false);
-        let name = n.component.bindings.get(&OverrideField::SlotContent).cloned().unwrap_or_default();
-        let r = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W - 4.0, theme::FIELD_HEIGHT);
-        let p = ui.painter();
-        p.rect_filled(r, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
-        icons::paint(p, Icon::Radius, Pos2::new(r.left() + 12.0, r.center().y), 12.0, theme::TEXT_COMPONENT);
-        p.text(Pos2::new(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &name, theme::font_body(), theme::TEXT_COMPONENT);
-        let edit = pane.rect(theme::SECTION_TRAILING_X, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
-        widgets::record(ui, "slot-edit", edit);
-        if widgets::icon_button(ui, edit, "slot-edit", Icon::Configure, false, "Edit slot property").clicked() {
-            if let Some(mut d) = Dialog::edit_prop(&app.doc, owner, &name) {
-                d.anchor = r;
-                app.ui.comp_dialog = Some(d);
-            }
-        }
-        row_end(pane);
-        any = true;
-    } else if can_be_slot(&app.doc, id) {
-        // Convert to slot from the panel: a new slot property or an existing one.
-        let slots: Vec<String> = app
-            .doc
-            .get(owner)
-            .map(|o| o.component.props.iter().filter(|p| matches!(p.kind, PropKind::Slot(_))).map(|p| p.name.clone()).collect())
-            .unwrap_or_default();
-        title(ui, pane, "Slot", None, true);
-        let r = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::SECTION_CONTENT_W, theme::FIELD_HEIGHT);
-        let mut opts = vec!["New slot property".to_string()];
-        opts.extend(slots.iter().cloned());
-        widgets::record(ui, "convert-to-slot", r);
-        if let Some(i) = dropdown(ui, r, "convert-to-slot", "Convert to slot", &opts) {
-            if i == 0 {
-                app.convert_to_slot(id, None);
-            } else {
-                app.convert_to_slot(id, Some(&opts[i]));
-            }
-        }
         row_end(pane);
         any = true;
     }

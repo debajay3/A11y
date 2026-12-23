@@ -467,9 +467,16 @@ fn shared_libraries_follow_the_projects_library_root_and_open_its_files() {
         snap.assets.iter().find(|x| x.name == "Primary button").unwrap().key.clone()
     };
     let inst = s.shell.app.drop_library_asset(&lib_id, &key, a11y_doc::Vec2::new(40.0, 40.0)).unwrap();
-    s.shell.app.go_to_main(inst);
+    let consumer = s.app().lib_file.as_ref().unwrap().id.clone();
+    let page = s.app().page;
+    s.shell.app.selection = vec![inst];
+    s.shell.app.go_to_main_with_return();
     assert_eq!(s.app().lib_file.as_ref().unwrap().id, home_file);
-    assert!(!s.app().selection.is_empty(), "the main component is selected");
+    assert_eq!(s.app().selection, vec![s.by_name("Primary button")]);
+    s.shell.app.return_to_instance();
+    assert_eq!(s.app().lib_file.as_ref().unwrap().id, consumer);
+    assert_eq!(s.app().page, page);
+    assert_eq!(s.app().selection, vec![inst]);
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -493,6 +500,9 @@ fn a_main_component_placed_in_another_project_file_cannot_be_deleted() {
     s.shell.app.drop_library_asset(&lib_id, &key, a11y_doc::Vec2::new(40.0, 40.0)).unwrap();
     s.shell.app.flush_autosave();
 
+    // Hiding a library does not detach instances placed earlier.
+    s.shell.app.set_library_enabled(&lib_id, false);
+    s.shell.app.flush_autosave();
     // Back in the library file, with every local instance gone, the main is still in use.
     s.shell.app.open_library_file(&home_file);
     let main = s.by_name("Primary button");
@@ -506,3 +516,4 @@ fn a_main_component_placed_in_another_project_file_cannot_be_deleted() {
     assert_eq!(s.app().toast.as_ref().map(|t| t.text.as_str()), Some(crate::ops::MAIN_IN_USE));
     let _ = std::fs::remove_dir_all(root);
 }
+

@@ -78,6 +78,16 @@ pub enum MenuKind {
 
 #[derive(Default)]
 pub struct UiState {
+    pub hide_ui: bool,
+    pub hide_cursors: bool,
+    pub chat_input: Option<String>,
+    pub chat_message: Option<(NodeId, String, f64, bool)>,
+    pub pixel_preview: bool,
+    pub outlines: bool,
+    pub picking_color: bool,
+    pub annotating: bool,
+    pub copied_appearance: Option<Box<a11y_doc::Node>>,
+    pub opacity_key: Option<(u8, f64, Vec<NodeId>)>,
     pub menu: Option<MenuKind>,
     pub menu_anchor: Option<egui::Rect>,
     pub left_collapsed: bool,
@@ -108,12 +118,15 @@ pub struct UiState {
     /// Where "Go to main component" came from, for "Return to instance".
     pub return_to: Option<ReturnTo>,
     /// A slot property whose deletion was warned about; a second delete confirms it.
-    pub confirm_delete_prop: Option<(NodeId, String)>,
+    pub confirm_delete_prop: Option<(NodeId, String, f64)>,
 }
 
 /// The place "Go to main component" left: page, selection and view.
 #[derive(Clone, Debug)]
 pub struct ReturnTo {
+    pub file_id: Option<String>,
+    pub path: Option<PathBuf>,
+    pub session: String,
     pub page: NodeId,
     pub selection: Vec<NodeId>,
     pub view: View,
@@ -158,6 +171,8 @@ pub struct App {
     pub(crate) document_session: String,
     pub(crate) pasted_components: std::collections::HashMap<(String, NodeId), NodeId>,
     pub paste_count: u32,
+    /// Destination, source and selection from a frame paste, for repeated Paste.
+    pub(crate) pasted_frames: Option<crate::clipboard::FramePaste>,
     pub toast: Option<Toast>,
     pub file_path: Option<PathBuf>,
     pub now: f64,
@@ -243,6 +258,7 @@ impl App {
             document_session: uuid::Uuid::new_v4().to_string(),
             pasted_components: Default::default(),
             paste_count: 0,
+            pasted_frames: None,
             toast: None,
             file_path: None,
             now: 0.0,

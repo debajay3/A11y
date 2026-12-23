@@ -113,23 +113,34 @@ pub fn overlays(app: &App, ui: &Ui, rect: ERect) {
 
     // Component sets without a border of their own (older files) still show Figma's dashed
     // purple outline, so the set reads as one family.
-    if let Some(page) = app.doc.get(app.page) {
-        for id in &page.children {
-            let Some(n) = app.doc.get(*id) else { continue };
-            // Also redraw the default set border in screen space: the 1px world stroke fades to a
-            // sub-pixel hairline when zoomed out, while Figma keeps it a crisp 1px dashed line.
-            let default_border = n.stroke == a11y_doc::component_set_stroke();
-            if !n.visible || !matches!(n.kind, NodeKind::ComponentSet(_)) || (!default_border && n.stroke.paints.iter().any(|p| p.visible)) {
-                continue;
-            }
-            let bb = world_aabb(&app.doc, *id);
-            let a = to_s(v2(bb.x, bb.y));
-            let b = to_s(v2(bb.x + bb.w, bb.y + bb.h));
-            let r = ERect::from_two_pos(a, b).shrink(0.5);
-            let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    let mut pending = vec![(app.page, rect)];
+    while let Some((id, clip)) = pending.pop() {
+        let Some(n) = app.doc.get(id) else { continue };
+        if !n.visible || n.opacity <= 0.0 {
+            continue;
+        }
+        // Also redraw the default set border in screen space: the 1px world stroke fades to a
+        // sub-pixel hairline when zoomed out, while Figma keeps it a crisp 1px dashed line.
+        let default_border = n.stroke == a11y_doc::component_set_stroke();
+        if matches!(n.kind, NodeKind::ComponentSet(_)) && (default_border || !n.stroke.paints.iter().any(|p| p.visible)) {
+            let world = app.doc.world_transform(id);
+            let (w, h) = (n.size.x, n.size.y);
+            let pts = [v2(0., 0.), v2(w, 0.), v2(w, h), v2(0., h), v2(0., 0.)].map(|v| to_s(world.apply(v)));
             let st = egui::Stroke::new(1.0, theme::CANVAS_COMPONENT_SET_BORDER);
             // Fixed screen-space dashes, so the border looks the same at every zoom level.
-            p.extend(egui::Shape::dashed_line(&pts, st, 6.0, 4.0));
+            p.with_clip_rect(clip).extend(egui::Shape::dashed_line(&pts, st, 6.0, 4.0));
+        }
+        if n.children.is_empty() {
+            continue;
+        }
+        let clip = if n.kind.frame_props().is_some_and(|f| f.clips_content) {
+            let bb = world_aabb(&app.doc, id);
+            clip.intersect(ERect::from_two_pos(to_s(v2(bb.x, bb.y)), to_s(v2(bb.x + bb.w, bb.y + bb.h))))
+        } else {
+            clip
+        };
+        if clip.is_positive() {
+            pending.extend(n.children.iter().map(|id| (*id, clip)));
         }
     }
 
@@ -144,7 +155,7 @@ pub fn overlays(app: &App, ui: &Ui, rect: ERect) {
         let col = if selected || hovered || is_comp { sel_color(app, id) } else { lab_col };
         let dx = if is_comp { 18.0 } else { 0.0 };
         if is_comp {
-            crate::icons::paint(&p, crate::icons::Icon::Component, Pos2::new(r.left() + 7.0, r.center().y), 14.0, col);
+            crate::panels::layers::paint_node_icon(&p, n, Pos2::new(r.left() + 8., r.center().y), col);
         }
         let name = crate::widgets::elide(&p, &n.name, &theme::font_body(), (r.width() - dx).max(8.0));
         p.text(Pos2::new(r.left() + dx, r.center().y), Align2::LEFT_CENTER, name, theme::font_body(), col);

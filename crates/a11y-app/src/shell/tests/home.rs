@@ -465,7 +465,8 @@ fn tabs_save_edits_restore_the_view_and_keep_cross_document_clipboard() {
     second_doc.add_page("Page 1");
     let second = library.create_file(&first.project, None, "Second", &second_doc).unwrap();
     s.shell.app.open_library_file(&first.id);
-    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    // Instances keep their names locked (component safeguards), so edit a plain layer.
+    let layer = s.app().doc.get(s.app().page).unwrap().children.iter().copied().find(|c| s.app().can_rename(*c)).unwrap();
     s.shell.app.rename(layer, "Retained edit");
     s.shell.app.select_only(layer);
     s.shell.app.copy_selection().unwrap();
@@ -488,7 +489,8 @@ fn tab_switch_does_not_leave_a_document_when_saving_fails() {
     second_doc.add_page("Page 1");
     let second = library.create_file(&first.project, None, "Second", &second_doc).unwrap();
     s.shell.app.open_library_file(&first.id);
-    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    // Instances keep their names locked (component safeguards), so edit a plain layer.
+    let layer = s.app().doc.get(s.app().page).unwrap().children.iter().copied().find(|c| s.app().can_rename(*c)).unwrap();
     s.shell.app.rename(layer, "Unsaved edit");
     let path = library.root().join("projects").join(&first.project).join("files").join(format!("{}.desigma", first.id));
     std::fs::remove_file(&path).unwrap();

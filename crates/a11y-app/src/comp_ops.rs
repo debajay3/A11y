@@ -109,7 +109,11 @@ impl App {
     pub fn create_single_component(&mut self) {
         let tops = self.top_selection();
         let ids = self.same_parent_tops();
-        if tops.len() <= 1 || ids.len() != tops.len() {
+        if tops.len() > 1 && ids.len() != tops.len() {
+            self.show_toast("Select layers in the same parent, or choose Create multiple components.", true);
+            return;
+        }
+        if tops.len() <= 1 {
             self.create_component();
             return;
         }
@@ -256,7 +260,13 @@ impl App {
     /// Sets (or with `None` resets) a component property on an instance.
     pub fn set_instance_prop(&mut self, inst: NodeId, name: &str, value: Option<PropValue>) {
         let mut tx = Tx::new();
+        let switching = matches!(value, Some(PropValue::Variant(_) | PropValue::Instance(_)))
+            && self.doc.get(inst).is_some_and(|n| n.component.values.get(name) != value.as_ref());
         let cmd = set_instance_prop(&mut self.doc, inst, name, value);
+        if switching && is_noop(&cmd) {
+            self.show_toast("Cannot switch without losing custom slot content. Your instance is unchanged.", true);
+            return;
+        }
         if self.push_cmd(&mut tx, cmd) {
             self.refit_texts(&mut tx, inst);
             self.run_tx(tx);
@@ -267,6 +277,10 @@ impl App {
     pub fn swap_instance(&mut self, inst: NodeId, comp: NodeId) {
         let mut tx = Tx::new();
         let cmd = swap_instance(&mut self.doc, inst, comp);
+        if is_noop(&cmd) && self.doc.get(inst).and_then(instance_component) != Some(comp) {
+            self.show_toast("Cannot swap. Check for incompatible slots or a circular reference.", true);
+            return;
+        }
         if self.push_cmd(&mut tx, cmd) {
             self.run_tx(tx);
         }
@@ -655,14 +669,54 @@ impl App {
             self.show_toast("Main component not found", true);
             return;
         }
-        let back = crate::app::ReturnTo { page: self.page, selection: self.selection.clone(), view: self.view };
+        let back = crate::app::ReturnTo {
+            file_id: self.lib_file.as_ref().map(|f| f.id.clone()),
+            path: self.file_path.clone(),
+            session: self.document_session.clone(),
+            page: self.page,
+            selection: self.selection.clone(),
+            view: self.view,
+        };
         self.go_to_main(id);
-        self.ui.return_to = Some(back);
+        if self.document_session != back.session || self.selection != back.selection || self.page != back.page {
+            self.ui.return_to = Some(back);
+        }
     }
 
     /// "Return to instance": back to the page, selection and view "Go to main" left.
     pub fn return_to_instance(&mut self) {
-        let Some(r) = self.ui.return_to.take() else { return };
+        let Some(r) = self.ui.return_to.clone() else { return };
+        if r.session != self.document_session {
+            if self.has_unsaved_work() {
+                self.show_toast("Save your changes and finish sharing before returning.", true);
+                return;
+            }
+            if self.lib_file.is_some() {
+                if let Err(error) = self.write_library_file(true) {
+                    self.show_toast(error, true);
+                    return;
+                }
+            }
+            if let Some(id) = &r.file_id {
+                self.open_library_file(id);
+                if self.lib_file.as_ref().map(|f| &f.id) != Some(id) {
+                    return;
+                }
+            } else if let Some(path) = &r.path {
+                self.open_path(path.clone());
+                if self.file_path.as_ref() != Some(path) {
+                    return;
+                }
+            } else {
+                self.show_toast("The original file is unavailable.", true);
+                return;
+            }
+        }
+        self.ui.return_to = None;
+        if self.doc.get(r.page).is_none() || !r.selection.iter().any(|id| self.doc.get(*id).is_some()) {
+            self.show_toast("The original instance is no longer available.", true);
+            return;
+        }
         if self.doc.get(r.page).is_some() && r.page != self.page {
             self.switch_page(r.page);
         }

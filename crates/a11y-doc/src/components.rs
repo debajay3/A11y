@@ -46,6 +46,7 @@ fn nothing() -> Command {
 // ---------------------------------------------------------------------------
 
 struct Ctx {
+    incompatible_slot: bool,
     s: Document,
     cmds: Vec<Command>,
     /// Components that enclose the node `sync_pair` is at.
@@ -55,6 +56,7 @@ struct Ctx {
 impl Ctx {
     fn new(doc: &Document) -> Self {
         Ctx {
+            incompatible_slot: false,
             s: Document {
                 name: String::new(),
                 kind: doc.kind,
@@ -92,6 +94,9 @@ impl Ctx {
         }
     }
     fn finish(self, doc: &mut Document) -> Command {
+        if self.incompatible_slot {
+            return nothing();
+        }
         doc.reserve_ids(NodeId(self.s.next_id));
         Command::Batch(self.cmds)
     }
@@ -232,6 +237,20 @@ pub fn enclosing_component(doc: &Document, id: NodeId) -> Option<NodeId> {
     None
 }
 
+/// Instance names, including nested frames and user-added slot content, are
+/// read-only. Check the actual tree so imported instances without a source
+/// link are covered as well.
+pub fn instance_name_locked(doc: &Document, id: NodeId) -> bool {
+    let mut current = doc.get(id);
+    while let Some(node) = current {
+        if matches!(node.kind, NodeKind::Instance { .. }) || is_linked(node) {
+            return true;
+        }
+        current = node.parent.and_then(|parent| doc.get(parent));
+    }
+    false
+}
+
 /// The topmost instance root whose copy `id` belongs to (the node itself for
 /// a root). Nodes in a nested instance resolve to the outermost instance.
 pub fn instance_root_of(doc: &Document, id: NodeId) -> Option<NodeId> {
@@ -341,6 +360,52 @@ pub fn prop_value(doc: &Document, inst: NodeId, def: &ComponentPropDef) -> PropV
         }
     }
     def.default.clone()
+}
+
+/// Layers abbreviates secondary axes but storage always keeps their keys.
+pub fn variant_layer_label(name: &str) -> String {
+    let pairs = parse_variant_name(name);
+    if pairs.is_empty() || pairs.len() != name.split(',').count() {
+        return name.to_string();
+    }
+    pairs.iter().enumerate().map(|(i, (k, v))| if i == 0 && k != "Property 1" { format!("{k}={v}") } else { v.clone() }).collect::<Vec<_>>().join(", ")
+}
+
+/// Update a variant from either its compact label or its full property tuple.
+/// Keys are renamed through the set's property editor, never on a single sibling.
+pub fn rename_variant_layer(doc: &Document, id: NodeId, input: &str) -> Option<Command> {
+    let set_id = set_of_variant(doc, id)?;
+    let mut set = doc.get(set_id)?.clone();
+    let mut node = doc.get(id)?.clone();
+    let mut pairs = parse_variant_name(&node.name);
+    let mut used = BTreeSet::new();
+    for (i, part) in input.split(',').enumerate() {
+        let (k, v) = match part.split_once('=') {
+            Some((k, v)) => (k.trim().to_owned(), v.trim()),
+            None => (pairs.get(i)?.0.clone(), part.trim()),
+        };
+        if !valid_variant_word(v) || !used.insert(k.clone()) {
+            return None;
+        }
+        pairs.iter_mut().find(|(key, _)| *key == k)?.1 = v.into();
+    }
+    node.name = variant_name(&pairs);
+    let names: Vec<_> =
+        components_of(doc, set_id).into_iter().filter_map(|c| doc.get(c)).map(|n| if n.id == id { node.name.clone() } else { n.name.clone() }).collect();
+    set.component.props = variant_props_from(&set, &names);
+    let mut cmds = vec![Command::Update { node: Box::new(node) }, Command::Update { node: Box::new(set) }];
+    for inst in instances_of(doc, id) {
+        let mut n = doc.get(inst)?.clone();
+        for (key, value) in &pairs {
+            if let Some(PropValue::Variant(old)) = n.component.values.get_mut(key) {
+                *old = value.clone();
+            }
+        }
+        if Some(&n) != doc.get(inst) {
+            cmds.push(Command::Update { node: Box::new(n) });
+        }
+    }
+    Some(Command::Batch(cmds))
 }
 
 /// Splits a variant name like `Size=Large, State=Hover`.
@@ -827,26 +892,59 @@ fn apply_bindings(n: &mut Node, values: &BTreeMap<String, PropValue>) {
     }
 }
 
-/// Rebuilds the children of instance `i` from `new_comp`, carrying overrides
-/// over to nodes with the same name path.
-fn swap_main(c: &mut Ctx, i: NodeId, new_comp: NodeId) {
-    let Some(inode) = c.s.get(i).cloned() else { return };
-    // Snapshot overridden descendants by name path.
-    let mut carried: Vec<(Vec<String>, Node)> = Vec::new();
-    fn collect(d: &Document, id: NodeId, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, Node)>) {
-        let Some(n) = d.get(id) else { return };
-        for k in &n.children {
-            let Some(kn) = d.get(*k) else { continue };
-            path.push(kn.name.clone());
-            if !kn.component.overrides.is_empty() {
-                out.push((path.clone(), kn.clone()));
-            }
-            collect(d, *k, path, out);
+/// Index by source name, kind and occurrence among equal siblings. Count unedited
+/// siblings too, so an edit on the second label cannot migrate to the first.
+type SwapPath = Vec<(String, &'static str, usize)>;
+fn swap_paths(doc: &Document, root: NodeId) -> BTreeMap<SwapPath, NodeId> {
+    fn visit(doc: &Document, parent: NodeId, path: &mut SwapPath, out: &mut BTreeMap<SwapPath, NodeId>) {
+        let Some(n) = doc.get(parent) else { return };
+        let mut counts = BTreeMap::new();
+        for id in &n.children {
+            let Some(child) = doc.get(*id) else { continue };
+            let source = child.component.source.and_then(|s| doc.get(s)).unwrap_or(child);
+            let key =
+                if child.component.slot { child.component.bindings.get(&OverrideField::SlotContent).map(|name| (name.clone(), "Bound slot")) } else { None }
+                    .unwrap_or_else(|| (source.name.clone(), child.kind.default_name()));
+            let count = counts.entry(key.clone()).or_insert(0);
+            path.push((key.0, key.1, *count));
+            *count += 1;
+            out.insert(path.clone(), *id);
+            visit(doc, *id, path, out);
             path.pop();
         }
     }
-    collect(&c.s, i, &mut Vec::new(), &mut carried);
+    let mut index = BTreeMap::new();
+    visit(doc, root, &mut Vec::new(), &mut index);
+    index
+}
 
+/// Store customized slot children as complete trees. Reuse their original ids
+/// after removing the old subtree, keeping nested instance and prototype links.
+fn swap_main(c: &mut Ctx, i: NodeId, new_comp: NodeId) {
+    let Some(inode) = c.s.get(i).cloned() else { return };
+    let old = swap_paths(&c.s, i);
+    let old_sources: BTreeSet<_> = instance_component(&inode).map(|id| subtree_ids(&c.s, id).into_iter().collect()).unwrap_or_default();
+    let mut carried = Vec::new();
+    let mut slots = Vec::new();
+    for (path, id) in &old {
+        let Some(node) = c.s.get(*id) else { continue };
+        if node.component.overrides.is_empty() {
+            continue;
+        }
+        if slots.iter().any(|p: &SwapPath| path.starts_with(p)) {
+            continue;
+        }
+        let mut trees = Vec::new();
+        if node.component.slot && node.component.overrides.contains(&OverrideField::SlotContent) {
+            slots.push(path.clone());
+            for child in &node.children {
+                let mut tree = Vec::new();
+                c.s.walk(*child, |n, _| tree.push(n.clone()));
+                trees.push(tree);
+            }
+        }
+        carried.push((path.clone(), node.clone(), trees));
+    }
     for k in inode.children.clone() {
         c.push(Command::Remove { id: k });
     }
@@ -882,28 +980,47 @@ fn swap_main(c: &mut Ctx, i: NodeId, new_comp: NodeId) {
     n.component.overrides.remove(&OverrideField::MainComponent);
     c.update(n);
 
-    // Re-apply carried overrides by path.
-    let mut by_path: BTreeMap<Vec<String>, NodeId> = BTreeMap::new();
-    fn index(d: &Document, id: NodeId, path: &mut Vec<String>, out: &mut BTreeMap<Vec<String>, NodeId>) {
-        let Some(n) = d.get(id) else { return };
-        for k in &n.children {
-            let Some(kn) = d.get(*k) else { continue };
-            path.push(kn.name.clone());
-            out.entry(path.clone()).or_insert(*k);
-            index(d, *k, path, out);
-            path.pop();
-        }
-    }
-    index(&c.s, i, &mut Vec::new(), &mut by_path);
-    for (path, old) in carried {
-        let Some(&nid) = by_path.get(&path) else { continue };
-        let Some(mut nn) = c.s.get(nid).cloned() else { continue };
-        if std::mem::discriminant(&nn.kind) != std::mem::discriminant(&old.kind) {
+    let targets = swap_paths(&c.s, i);
+    let linked: BTreeMap<_, _> = targets
+        .iter()
+        .filter_map(|(path, id)| {
+            let old_id = *old.get(path)?;
+            Some((old_id, c.s.get(*id)?.component.source?))
+        })
+        .collect();
+    for (path, old, trees) in carried {
+        let customized = old.component.slot && old.component.overrides.contains(&OverrideField::SlotContent);
+        let target = targets
+            .get(&path)
+            .and_then(|id| c.s.get(*id))
+            .filter(|n| std::mem::discriminant(&n.kind) == std::mem::discriminant(&old.kind) && (!customized || n.component.slot));
+        let Some(mut nn) = target.cloned() else {
+            // Do not commit a partial transaction that would discard user content.
+            if customized {
+                c.incompatible_slot = true;
+            }
             continue;
-        }
-        let fields: BTreeSet<_> = old.component.overrides.iter().copied().filter(|f| *f != OverrideField::MainComponent).collect();
+        };
+        let fields = old.component.overrides.iter().copied().filter(|f| *f != OverrideField::MainComponent).collect();
         copy_overridden(&old, &mut nn, &fields);
+        let parent = nn.id;
+        let defaults = nn.children.clone();
         c.update(nn);
+        if customized {
+            for id in defaults {
+                c.push(Command::Remove { id });
+            }
+            for (index, mut nodes) in trees.into_iter().enumerate() {
+                // Local additions have no source. Rebind inherited layers to
+                // the new variant without disturbing links inside local instances.
+                for n in &mut nodes {
+                    if n.component.source.is_some_and(|src| old_sources.contains(&src)) {
+                        n.component.source = linked.get(&n.id).copied();
+                    }
+                }
+                c.push(Command::Insert { parent, index, nodes });
+            }
+        }
     }
 }
 
@@ -955,6 +1072,12 @@ fn sync_pair(c: &mut Ctx, r: NodeId, i: NodeId, top: bool, holder: NodeId) {
     // --- node properties ---
     let mut n = inode.clone();
     apply_reference(&rn, &mut n, top, &values);
+    // Variant names describe the property tuple, not the placed instance.
+    if top && !n.component.overrides.contains(&OverrideField::Name) {
+        if let Some(set) = set_of_variant(&c.s, rn.id).and_then(|id| c.s.get(id)) {
+            n.name = set.name.clone();
+        }
+    }
     apply_bindings(&mut n, &values);
     c.update(n);
 
@@ -1065,6 +1188,33 @@ pub fn swap_instance(doc: &mut Document, instance: NodeId, new_comp: NodeId) -> 
 pub fn set_instance_prop(doc: &mut Document, instance: NodeId, name: &str, value: Option<PropValue>) -> Command {
     let mut c = Ctx::new(doc);
     if let Some(mut n) = c.s.get(instance).cloned() {
+        // Sparse sets may not have every combination. Prefer the requested axis,
+        // then preserve as many other current values as possible, in set order.
+        if let Some(PropValue::Variant(requested)) = &value {
+            if let Some(comp) = instance_component(&n).and_then(|id| c.s.get(id)) {
+                if let Some(set) = set_of_variant(&c.s, comp.id) {
+                    let current = parse_variant_name(&comp.name);
+                    let mut best = None;
+                    for id in components_of(&c.s, set) {
+                        let Some(candidate) = c.s.get(id) else { continue };
+                        let tuple = parse_variant_name(&candidate.name);
+                        if !tuple.iter().any(|(k, v)| k == name && v == requested) {
+                            continue;
+                        }
+                        let score = tuple.iter().filter(|p| current.contains(p)).count();
+                        if best.as_ref().is_none_or(|(prev, _)| score > *prev) {
+                            best = Some((score, tuple));
+                        }
+                    }
+                    let Some((_, tuple)) = best else { return nothing() };
+                    for pair in tuple {
+                        if pair.0 != name && (!current.contains(&pair) || n.component.values.contains_key(&pair.0)) {
+                            n.component.values.insert(pair.0, PropValue::Variant(pair.1));
+                        }
+                    }
+                }
+            }
+        }
         match value {
             Some(v) => {
                 n.component.values.insert(name.to_string(), v);
@@ -1933,6 +2083,90 @@ mod tests {
     }
 
     /// Adds a nested frame "slot" (holding one rectangle "default") to the fixture component.
+    #[test]
+    fn variant_switch_preserves_slot_order_empty_state_and_undo() {
+        let (mut f, _, small, big) = variant_fixture();
+        for comp in [small, big] {
+            f.comp = comp;
+            let frame = with_slot(&mut f);
+            let cmd = convert_to_slot(&mut f.d, frame, Some("Body"));
+            apply(&mut f.d, cmd);
+        }
+        f.comp = small;
+        let i = inst(&mut f, (300., 0.));
+        let slot = child_named(&f.d, i, "slot");
+        let id = f.d.alloc_id();
+        let mut own = Node::ellipse(id, Rect::new(0., 0., 8., 8.));
+        own.name = "User artwork".into();
+        apply(&mut f.d, Command::Insert { parent: slot, index: 0, nodes: vec![own] });
+        let mut n = f.d.get(slot).unwrap().clone();
+        n.component.overrides.insert(OverrideField::SlotContent);
+        apply(&mut f.d, Command::Update { node: Box::new(n) });
+        let c = set_instance_prop(&mut f.d, i, "Size", Some(PropValue::Variant("Large".into())));
+        let undo = apply(&mut f.d, c);
+        assert_eq!(instance_component(f.d.get(i).unwrap()), Some(big));
+        let dest = child_named(&f.d, i, "slot");
+        assert_eq!(child_names(&f.d, dest), ["User artwork", "default"]);
+        assert_eq!(f.d.get(id).unwrap().parent, Some(dest));
+        let redo = apply(&mut f.d, undo);
+        assert_eq!(child_names(&f.d, slot), ["User artwork", "default"]);
+        apply(&mut f.d, redo);
+        f.d = Document::from_json(&f.d.to_json().unwrap()).unwrap();
+        assert_eq!(child_names(&f.d, dest), ["User artwork", "default"]);
+        for id in f.d.get(dest).unwrap().children.clone() {
+            apply(&mut f.d, Command::Remove { id });
+        }
+        let c = set_instance_prop(&mut f.d, i, "Size", Some(PropValue::Variant("Small".into())));
+        apply(&mut f.d, c);
+        assert_eq!(instance_component(f.d.get(i).unwrap()), Some(small));
+        assert!(f.d.get(child_named(&f.d, i, "slot")).unwrap().children.is_empty());
+    }
+
+    #[test]
+    fn incompatible_swap_keeps_custom_slot_intact() {
+        let (mut f, _, small, big) = variant_fixture();
+        with_slot(&mut f);
+        let i = inst(&mut f, (300., 0.));
+        let slot = child_named(&f.d, i, "slot");
+        let mut n = f.d.get(slot).unwrap().clone();
+        n.component.overrides.insert(OverrideField::SlotContent);
+        apply(&mut f.d, Command::Update { node: Box::new(n) });
+        let cmd = swap_instance(&mut f.d, i, big);
+        apply(&mut f.d, cmd);
+        assert_eq!(instance_component(f.d.get(i).unwrap()), Some(small));
+        assert_eq!(child_names(&f.d, slot), ["default"]);
+    }
+
+    #[test]
+    fn repeated_label_overrides_follow_sibling_order() {
+        let (mut f, _, small, big) = variant_fixture();
+        for comp in [small, big] {
+            let id = f.d.alloc_id();
+            let mut t = Node::text(id, Rect::new(0., 40., 50., 20.), "Second", TextStyle::default());
+            t.name = "label".into();
+            f.d.insert(comp, t).unwrap();
+        }
+        let i = inst(&mut f, (300., 0.));
+        let labels = |d: &Document| d.get(i).unwrap().children.iter().copied().filter(|id| d.get(*id).unwrap().name == "label").collect::<Vec<_>>();
+        for (id, txt) in labels(&f.d).into_iter().zip(["First edit", "Second edit"]) {
+            let before = f.d.get(id).unwrap().clone();
+            set_text(&mut f.d, id, txt);
+            let mut n = f.d.get(id).unwrap().clone();
+            n.component.overrides = record_override(&before, &n);
+            apply(&mut f.d, Command::Update { node: Box::new(n) });
+        }
+        for size in ["Large", "Small"] {
+            let c = set_instance_prop(&mut f.d, i, "Size", Some(PropValue::Variant(size.into())));
+            apply(&mut f.d, c);
+            assert_eq!(instance_component(f.d.get(i).unwrap()), Some(if size == "Large" { big } else { small }));
+            assert_eq!(labels(&f.d).iter().map(|id| text_of(&f.d, *id)).collect::<Vec<_>>(), vec!["First edit", "Second edit"]);
+        }
+    }
+
+    fn child_names(d: &Document, id: NodeId) -> Vec<String> {
+        d.get(id).unwrap().children.iter().map(|c| d.get(*c).unwrap().name.clone()).collect()
+    }
+
     fn with_slot(f: &mut Fx) -> NodeId {
         let id = f.d.alloc_id();
         let mut fr = Node::frame(id, Rect::new(0.0, 0.0, 60.0, 30.0));
@@ -2344,6 +2578,42 @@ mod tests {
         let c = combine_as_variants(&mut f.d, &[f.comp]);
         apply(&mut f.d, c);
         assert_eq!(f.d.get(f.comp).unwrap().name, "Property 1=Frame");
+    }
+
+    #[test]
+    fn sparse_checkbox_follows_both_axes_and_keeps_set_name() {
+        let (mut f, set, small, big) = variant_fixture();
+        f.d.get_mut(set).unwrap().name = "Checkbox".into();
+        for (id, checked, device) in [(small, "False", "Web"), (big, "True", "Mobile")] {
+            let c = set_variant_value(&mut f.d, id, "Device", device);
+            apply(&mut f.d, c);
+            let c = set_variant_value(&mut f.d, id, "Size", checked);
+            apply(&mut f.d, c);
+        }
+        let c = rename_prop(&mut f.d, set, "Size", "Ischecked");
+        apply(&mut f.d, c);
+        let c = create_instance(&mut f.d, small, f.page, Vec2::new(0., 0.));
+        apply(&mut f.d, c);
+        let inst = *f.d.get(f.page).unwrap().children.last().unwrap();
+        for (axis, v, expect) in [("Device", "Mobile", big), ("Ischecked", "False", small), ("Ischecked", "True", big)] {
+            let c = set_instance_prop(&mut f.d, inst, axis, Some(PropValue::Variant(v.into())));
+            apply(&mut f.d, c);
+            let n = f.d.get(inst).unwrap();
+            assert_eq!(instance_component(n), Some(expect));
+            assert_eq!(n.name, "Checkbox");
+            for def in prop_defs(&f.d, expect) {
+                if !matches!(def.kind, PropKind::Variant { .. }) {
+                    continue;
+                }
+                let pair = parse_variant_name(&f.d.get(expect).unwrap().name).into_iter().find(|(key, _)| key == &def.name).unwrap();
+                assert_eq!(prop_value(&f.d, inst, &def), PropValue::Variant(pair.1));
+            }
+        }
+        let c = rename_variant_layer(&f.d, big, "Ischecked=True, Tablet").unwrap();
+        apply(&mut f.d, c);
+        assert_eq!(f.d.get(big).unwrap().name, "Ischecked=True, Device=Tablet");
+        assert_eq!(variant_layer_label(&f.d.get(big).unwrap().name), "Ischecked=True, Tablet");
+        assert!(rename_variant_layer(&f.d, big, "Wrong=True, Mobile").is_none());
     }
 
     #[test]

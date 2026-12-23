@@ -66,6 +66,49 @@ pub fn place_svg(app: &mut App, svg: &str, name: &str, center: Vec2, parent: Nod
     Ok(root)
 }
 
+/// Increment the trailing decimal suffix, retaining spaces and leading zeros.
+/// Using decimal digits directly also handles imported names longer than u64.
+pub(crate) fn next_frame_name(name: &str, taken: &std::collections::HashSet<String>) -> String {
+    let name = name.trim_end();
+    let name = if name.is_empty() { "Frame" } else { name };
+    let base = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let mut digits = name.as_bytes()[base.len()..].to_vec();
+    let gap = if digits.is_empty() {
+        digits.push(b'1');
+        " "
+    } else {
+        ""
+    };
+    loop {
+        let mut carry = true;
+        for digit in digits.iter_mut().rev() {
+            if *digit != b'9' {
+                *digit += 1;
+                carry = false;
+                break;
+            }
+            *digit = b'0';
+        }
+        if carry {
+            digits.insert(0, b'1');
+        }
+        let suffix = std::str::from_utf8(&digits).expect("decimal digits");
+        let candidate = format!("{base}{gap}{suffix}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+    }
+}
+
+pub(crate) struct FramePaste {
+    /// Keep the moved frame separate from the last copy so undoing a copy keeps numbering active.
+    pub moved: Option<NodeId>,
+    pub destination: String,
+    pub source: Option<String>,
+    pub roots: Vec<NodeId>,
+    pub copies: Vec<NodeId>,
+}
+
 const MAGIC: u32 = 0xDE51_6A01;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

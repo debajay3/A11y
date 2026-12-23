@@ -38,6 +38,7 @@ pub enum Action {
     /// Opens the Find and replace panel.
     Find,
     Delete,
+    RenameLayer,
     Duplicate,
     Group,
     Ungroup,
@@ -63,6 +64,8 @@ pub enum Action {
     Paste,
     PasteHere,
     ToggleCommentPins,
+    CursorChat,
+    BrowseAssets,
     CopyFormat(super::export::CopyKind),
     MoveToPage(a11y_doc::NodeId),
     ShowHide,
@@ -173,6 +176,7 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
         Action::SelectSame(c) => app.select_matching(c),
         Action::Find => app.open_find(),
         Action::Delete => app.delete_selection(),
+        Action::RenameLayer => super::layers::begin_rename(app),
         Action::Duplicate => app.duplicate_selection(),
         Action::Group => app.group_selection(false),
         Action::Ungroup => app.ungroup_selection(),
@@ -188,7 +192,8 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
         Action::SendBackward => app.reorder(false, false),
         Action::BringToFront => app.reorder(true, true),
         Action::SendToBack => app.reorder(false, true),
-        Action::ToggleSidebar => app.ui.left_collapsed = !app.ui.left_collapsed,
+        Action::ToggleSidebar if app.is_board() => app.ui.left_collapsed ^= true,
+        Action::ToggleSidebar => app.ui.hide_ui ^= true,
         Action::CreateComponent => app.create_single_component(),
         Action::Detach => app.detach_selection(),
         Action::CombineVariants => app.combine_selection_as_variants(),
@@ -203,6 +208,16 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
             if let Some(s) = app.copy_selection() {
                 ctx.copy_text(s);
             }
+        }
+        Action::CursorChat => {
+            app.ui.chat_input = Some(String::new());
+            app.ui.chat_message = None;
+        }
+        Action::BrowseAssets => {
+            app.ui.hide_ui = false;
+            app.ui.left_collapsed = false;
+            app.ui.rail = Some(crate::app::RailItem::Assets);
+            app.close_find();
         }
         Action::ToggleCommentPins => {
             app.comments.pins_hidden = !app.comments.pins_hidden;
@@ -245,7 +260,12 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
             app.toggle_visible_many(&ids);
         }
         Action::LockUnlock | Action::UseAsMask => {
-            let ids = app.selection.clone();
+            let ids: Vec<_> = app
+                .selection
+                .iter()
+                .copied()
+                .filter(|id| app.doc.get(*id).is_some_and(|n| !crate::ops::is_protected_layer(&app.doc, n) && (!n.locked || matches!(a, Action::LockUnlock))))
+                .collect();
             app.edit_nodes(&ids, |node| match a {
                 Action::LockUnlock => node.locked = !node.locked,
                 Action::UseAsMask => node.is_mask = !node.is_mask,
@@ -487,7 +507,7 @@ fn main_nodes(app: &App) -> Vec<Node> {
         leaf("Snap to pixel grid", "Ctrl+Shift+'", Action::ToggleSnapPixel).on(!app.ui.no_pixel_snap),
         leaf("Layout guides", "Ctrl+Shift+4", Action::ToggleLayoutGrids).on(!app.ui.hide_layout_grids),
         leaf("Rulers", "Shift+R", Action::ToggleRulers).on(app.ui.rulers),
-        leaf("Show/Hide UI", "Ctrl+\\", Action::ToggleSidebar).on(!app.ui.left_collapsed),
+        leaf("Show/Hide UI", "Ctrl+\\", Action::ToggleSidebar).on(!app.ui.hide_ui),
     ];
     let object = vec![
         leaf("Group selection", "Ctrl+G", Action::Group).off(!has_sel),

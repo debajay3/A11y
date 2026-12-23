@@ -182,6 +182,13 @@ fn slot_content_is_free_in_an_instance() {
     let mut s = Sim::new();
     let (_inst, copy) = button_with_slot(&mut s);
     assert_eq!(toast(&s), Some("Converted to slot"));
+    // Slot conversion opens settings. Delete must not reach the canvas until dismissed.
+    assert!(s.app().ui.comp_dialog.is_some());
+    s.shell.app.selection = vec![child_of(&s.app().doc, copy, "Default")];
+    s.key(Key::Delete);
+    assert_eq!(s.app().doc.get(copy).unwrap().children.len(), 1);
+    s.shell.app.ui.comp_dialog = None;
+    s.frame(vec![]);
     s.shell.app.toast = None;
     let default = child_of(&s.app().doc, copy, "Default");
     // Restyle, duplicate and delete slot content: all allowed, no toast.
@@ -842,4 +849,192 @@ fn simplify_all_instances_hides_inner_layers() {
     assert!(rows(&s));
     s.shell.app.set_simplify_instances(main, true);
     assert!(!rows(&s));
+}
+
+#[test]
+fn asset_details_preview_inserts_linked_instance_and_undoes() {
+    let mut s = Sim::new();
+    s.shell.app.ui.rail = Some(RailItem::Assets);
+    s.frame(vec![]);
+    s.frame(vec![]);
+    let main = s.by_name("Primary button");
+    let count = a11y_doc::instances_of(&s.app().doc, main).len();
+    s.click(s.rect_of("asset:Primary button").center());
+    s.frame(vec![]);
+    s.frame(vec![]);
+    assert!(s.rect_of("asset-detail-preview").width() > 200.);
+    s.click(s.rect_of("asset-detail-insert").center());
+    let after = a11y_doc::instances_of(&s.app().doc, main);
+    assert_eq!(after.len(), count + 1);
+    assert!(after.contains(&s.app().selection[0]));
+    s.cmd_key(Key::Z);
+    assert_eq!(a11y_doc::instances_of(&s.app().doc, main).len(), count);
+}
+
+#[test]
+fn mac_control_option_command_k_navigates_instead_of_creating() {
+    let mut s = Sim::with(Options { select: Some("Get started".into()), ..Default::default() });
+    let main = s.by_name("Primary button");
+    let count = s.app().doc.nodes.len();
+    s.mods = Modifiers { mac_cmd: true, command: true, ctrl: true, alt: true, ..Default::default() };
+    s.key(Key::K);
+    assert_eq!(s.app().selection, vec![main]);
+    assert_eq!(s.app().doc.nodes.len(), count);
+}
+
+#[test]
+fn quick_insert_reaches_beyond_eight_results() {
+    let mut s = Sim::new();
+    let page = s.app().page;
+    for j in 0..14 {
+        let d = &mut s.shell.app.doc;
+        let id = d.alloc_id();
+        let mut node = a11y_doc::Node::frame(id, a11y_doc::Rect::new(0., 0., 36., 36.));
+        node.name = format!("Audit {j:02}");
+        d.insert(page, node).unwrap();
+        let cmd = a11y_doc::create_component(d, id);
+        cmd.apply(d).unwrap();
+    }
+    s.shell.app.ui.quick_insert = Some("Audit".to_owned());
+    s.frame(vec![]);
+    s.frame(vec![]);
+    for _ in 0..12 {
+        s.key(Key::ArrowDown);
+    }
+    let row = s.rect_of("quick-insert:Audit 12");
+    assert!(row.bottom() < s.rect_of("quick-insert-insert").top());
+    s.key(Key::Enter);
+    assert_eq!(a11y_doc::instance_component(s.app().doc.get(s.app().selection[0]).unwrap()), Some(s.by_name("Audit 12")));
+}
+
+#[test]
+fn swap_keyboard_reaches_hidden_rows_and_undo_restores_source() {
+    let mut s = Sim::with(Options { select: Some("Get started".into()), ..Default::default() });
+    let inst = s.by_name("Get started");
+    let original = s.by_name("Primary button");
+    let page = s.app().page;
+    for j in 0..14 {
+        let d = &mut s.shell.app.doc;
+        let id = d.alloc_id();
+        let mut node = a11y_doc::Node::frame(id, a11y_doc::Rect::new(0., 0., 36., 36.));
+        node.name = format!("Audit {j:02}");
+        d.insert(page, node).unwrap();
+        a11y_doc::create_component(d, id).apply(d).unwrap();
+    }
+    let target = s.by_name("Audit 12");
+    crate::panels::comp_dialogs::open_swap(&mut s.shell.app, Rect::ZERO, inst, None);
+    s.frame(vec![]);
+    s.frame(vec![]);
+    s.type_text("Aud");
+    s.type_text("it");
+    for _ in 0..12 {
+        s.key(Key::ArrowDown);
+    }
+    let r = s.rect_of("swap:Audit 12");
+    assert!(r.top() > s.rect_of("swap-search").bottom());
+    s.key(Key::Enter);
+    assert_eq!(s.app().main_of(inst), Some(target));
+    s.cmd_key(Key::Z);
+    assert_eq!(s.app().main_of(inst), Some(original));
+}
+
+#[test]
+fn asset_preview_drag_places_one_instance() {
+    let mut s = Sim::new();
+    s.shell.app.ui.rail = Some(RailItem::Assets);
+    s.frame(vec![]);
+    s.frame(vec![]);
+    let main = s.by_name("Primary button");
+    let before = a11y_doc::instances_of(&s.app().doc, main).len();
+    s.click(s.rect_of("asset:Primary button").center());
+    s.frame(vec![]);
+    s.frame(vec![]);
+    s.drag(s.rect_of("asset-detail-preview").center(), s.screen(300., 820.));
+    assert_eq!(a11y_doc::instances_of(&s.app().doc, main).len(), before + 1);
+}
+
+#[test]
+fn instance_rename_is_blocked_until_detach() {
+    let mut s = Sim::new();
+    let inst = s.by_name("Get started");
+    let bg = child_of(&s.app().doc, inst, "Bg");
+    assert!(s.app().can_rename(s.by_name("Primary button")));
+    for id in [inst, bg] {
+        let original = s.app().doc.get(id).unwrap().name.clone();
+        inspect_layers(&mut s, &[id]);
+        assert_eq!(crate::panels::context::is_disabled(s.app(), "Rename"), Some(true));
+        let name = s.rect_of(&format!("layer-name-{}", id.0)).center();
+        s.click(name);
+        s.click(name);
+        assert!(s.app().layers.renaming.is_none());
+        s.cmd_key(Key::R);
+        assert!(s.app().layers.renaming.is_none());
+        s.key(Key::F2);
+        assert!(s.app().layers.renaming.is_none());
+        s.click(s.rect_of("inspector-layer-name").center());
+        if id == inst {
+            assert!(s.app().ui.comp_dialog.is_some());
+            s.key(Key::Escape);
+        } else {
+            assert!(!s.ctx.egui_wants_keyboard_input());
+        }
+        s.shell.app.rename(id, "Invalid");
+        assert_eq!(s.app().doc.get(id).unwrap().name, original);
+    }
+    inspect_layers(&mut s, &[inst]);
+    s.mods = ctrl_alt();
+    s.key(Key::B);
+    s.mods = Modifiers::NONE;
+    assert!(s.app().can_rename(inst));
+    s.shell.app.rename(inst, "Detached");
+    assert_eq!(s.app().doc.get(inst).unwrap().name, "Detached");
+    s.cmd_key(Key::Z);
+    s.cmd_key(Key::Z);
+    assert!(!s.app().can_rename(inst));
+}
+#[test]
+fn instance_rename_blocks_slot_frames_and_bulk_edits() {
+    let mut s = Sim::new();
+    let (inst, slot) = button_with_slot(&mut s);
+    s.shell.app.ui.comp_dialog = None;
+    let child = child_of(&s.app().doc, slot, "Default");
+    for id in [inst, slot, child] {
+        assert!(!s.app().can_rename(id));
+    }
+    let app = &mut s.shell.app;
+    app.find.open = true;
+    app.find.query = "Get started".into();
+    app.find.replacement = "New name".into();
+    app.find_replace_all();
+    assert_eq!(app.doc.get(inst).unwrap().name, "Get started");
+}
+
+#[test]
+fn component_frame_rename_syncs_to_instance_and_undo() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    let inst = s.by_name("Get started");
+    let d = &mut s.shell.app.doc;
+    let frame = d.alloc_id();
+    let mut node = a11y_doc::Node::frame(frame, a11y_doc::Rect::new(0., 0., 48., 32.));
+    node.name = "Inner frame".into();
+    d.insert(main, node).unwrap();
+    let cmd = a11y_doc::sync_instances(d, main);
+    cmd.apply(d).unwrap();
+    let copy = child_of(&s.app().doc, inst, "Inner frame");
+    let page = s.app().doc.page_of(main).unwrap();
+    s.shell.app.switch_page(page);
+    inspect_layers(&mut s, &[frame]);
+    s.cmd_key(Key::R);
+    s.frame(vec![]);
+    s.type_text("Content");
+    s.key(Key::Enter);
+    for id in [frame, copy] {
+        assert_eq!(s.app().doc.get(id).unwrap().name, "Content");
+    }
+    assert!(!s.app().can_rename(copy));
+    s.cmd_key(Key::Z);
+    for id in [frame, copy] {
+        assert_eq!(s.app().doc.get(id).unwrap().name, "Inner frame");
+    }
 }

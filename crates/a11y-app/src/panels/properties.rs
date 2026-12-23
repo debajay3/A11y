@@ -47,6 +47,8 @@ pub struct Picker {
 
 #[derive(Default)]
 pub struct PropsState {
+    pub inspected: Option<(String, NodeId, Vec<NodeId>)>,
+    pub selection_epoch: u64,
     pub scroll: f32,
     pub content_h: f32,
     pub picker: Option<Picker>,
@@ -224,6 +226,31 @@ fn common<T: PartialEq>(app: &App, sel: &[NodeId], f: impl Fn(&Node) -> T) -> Op
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
+    if app.ui.confirm_delete_prop.as_ref().is_some_and(|(owner, _, until)| app.now > *until || !app.selection.contains(owner)) {
+        app.ui.confirm_delete_prop = None;
+    }
+    // Keep edits and popup IDs scoped to one inspection, even after A → B → A.
+    let changed =
+        app.props.inspected.as_ref().is_some_and(|(session, page, ids)| session != &app.document_session || *page != app.page || ids != &app.selection);
+    if changed {
+        app.props.scroll = 0.;
+        app.props.content_h = 0.;
+        for key in ["hdr-kind-menu", "hdr-create-component-menu", "appearance-blend-menu", "al-padding-sides"] {
+            ui.data_mut(|d| d.remove::<bool>(egui::Id::new(key)));
+        }
+        app.props.selection_epoch = app.props.selection_epoch.wrapping_add(1);
+        app.props.pop = None;
+        app.props.fx_menu = false;
+        app.props.styles_menu = None;
+        if let Some(pk) = app.props.picker.take() {
+            if app.props.inspected.as_ref().is_some_and(|v| v.0 == app.document_session) {
+                app.run_tx(pk.tx);
+            }
+        }
+    }
+    if changed || app.props.inspected.is_none() {
+        app.props.inspected = Some((app.document_session.clone(), app.page, app.selection.clone()));
+    }
     let mut scroll = app.props.scroll;
     wheel_scroll(ui, region, &mut scroll, app.props.content_h);
     app.props.scroll = scroll;
@@ -235,11 +262,16 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
             page_section(app, ui, &mut pane);
             styles_section(app, ui, &mut pane);
         } else {
-            selection_ui(app, ui, &mut pane, &sel);
+            ui.push_id(("inspector", app.props.selection_epoch), |ui| selection_ui(app, ui, &mut pane, &sel));
         }
         pane.y + 24.0
     });
     app.props.content_h = end;
+    let limit = (end - region.height()).max(0.);
+    if scroll > limit {
+        app.props.scroll = limit;
+        ui.ctx().request_repaint();
+    }
     scrollbar(ui, region, scroll, end);
     picker_popup(app, ui, region);
     super::effects::popover_ui(app, ui, region);
@@ -350,9 +382,12 @@ fn paint_colors(p: &Paint) -> Vec<Color32> {
 /// Text and colour styles grouped in folders by their "/" prefix. Clicking a
 /// row applies the style to `target`.
 fn styles_list(app: &mut App, ui: &mut Ui, pane: &mut Pane, target: &[NodeId]) {
-    let applied = |app: &App, prop: &str| target.first().and_then(|t| app.doc.get(*t)).and_then(|n| n.style_refs.get(prop).cloned());
+    let applied = |app: &App, prop: &str| common(app, target, |n| n.style_refs.get(prop).cloned()).flatten();
     let mut shown_groups = 0;
     for (label, text) in [("Text styles", true), ("Color styles", false)] {
+        if text && !target.iter().all(|id| app.doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Text(_)))) {
+            continue;
+        }
         let entries = crate::styles::style_entries(&app.doc, text);
         if entries.is_empty() {
             continue;
@@ -499,7 +534,7 @@ fn selection_colors_section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[
     }
     section_sep(ui, pane, false);
     // Figma: collapsed to a few swatches and "+N" in the title; the title opens the list.
-    let open_id = egui::Id::new("selection-colors-open");
+    let open_id = ui.id().with("selection-colors-open");
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(cols.len() <= 3);
     let head = pane.rect(0.0, 0.0, theme::RIGHT_PANEL_WIDTH - 1.0, theme::SECTION_TITLE_HEIGHT);
     widgets::record(ui, "selection-colors", head);
@@ -550,15 +585,245 @@ fn selection_colors_section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[
 }
 
 // ---------------------------------------------------------------- selection
+fn mixed_row(ui: &mut Ui, pane: &mut Pane, label: &str) {
+    section_sep(ui, pane, false);
+    let r = pane.rect(theme::SECTION_CONTENT_X, 0., theme::SECTION_CONTENT_W + 24., theme::SECTION_TITLE_HEIGHT);
+    title(ui, pane, label, None, false);
+    ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, crate::i18n::tr("Mixed"), theme::font_body(), theme::TEXT_SECONDARY);
+}
+
+fn captions(ui: &Ui, pane: &mut Pane, left: &str, right: &str) {
+    let r = pane.col(1, 0.);
+    ui.painter().text(
+        Pos2::new(r.left(), r.top() + theme::SUBLABEL_HEIGHT / 2.),
+        Align2::LEFT_CENTER,
+        crate::i18n::tr(right),
+        theme::font_small_medium(),
+        theme::TEXT_SECONDARY,
+    );
+    sublabel(ui, pane, left);
+}
+
+fn replace_image(app: &mut App, id: NodeId, index: usize, bytes: Vec<u8>) -> Result<(), String> {
+    let (data, _, _) = crate::canvas::interact::prepare_image(bytes)?;
+    let key = format!("img-{}", uuid::Uuid::new_v4());
+    app.doc.images.insert(key.clone(), data);
+    app.edit_nodes(&[id], |n| {
+        if let Some(Paint { kind: PaintKind::Image { image_ref, .. }, .. }) = n.fills.get_mut(index) {
+            *image_ref = key.clone();
+        }
+    });
+    Ok(())
+}
+
+fn arc_sweep(arc: &ArcData) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let raw = arc.end - arc.start;
+    if raw.abs() >= tau - 0.0001 {
+        tau
+    } else {
+        raw.rem_euclid(tau)
+    }
+}
+
+fn geometry_section(app: &mut App, ui: &mut Ui, pane: &mut Pane, n: &Node, sel: &[NodeId]) {
+    let single = sel.len() == 1;
+    let same_kind = sel.iter().all(|id| app.doc.get(*id).is_some_and(|other| std::mem::discriminant(&other.kind) == std::mem::discriminant(&n.kind)));
+    let id = n.id;
+    let editing = app.canvas.vedit.as_ref().is_some_and(|v| v.id == id);
+    if same_kind && !editing {
+        match &n.kind {
+            NodeKind::Ellipse(_) => {
+                section_sep(ui, pane, false);
+                title(ui, pane, "Arc", None, false);
+                captions(ui, pane, "Start", "Sweep");
+                let tau = std::f32::consts::TAU;
+                let arc_value = |read: fn(&ArcData) -> f32| {
+                    common(app, sel, |node| match &node.kind {
+                        NodeKind::Ellipse(a) => Some(read(a)),
+                        _ => None,
+                    })
+                    .flatten()
+                };
+                let start = field::num_field(ui, pane.col(0, 0.), "arc-start", Prefix::None, arc_value(|a| a.start.to_degrees()), "°");
+                let span = field::num_field(ui, pane.col(1, 0.), "arc-sweep", Prefix::None, arc_value(|a| 100. * arc_sweep(a) / std::f32::consts::TAU), "%");
+                row_end(pane);
+                sublabel(ui, pane, "Inner radius");
+                let inner = field::num_field(ui, pane.col(0, 0.), "arc-inner", Prefix::None, arc_value(|a| a.inner_radius * 100.), "%");
+                if start.is_some() || span.is_some() || inner.is_some() {
+                    app.edit_nodes(sel, |node| {
+                        if let NodeKind::Ellipse(a) = &mut node.kind {
+                            if start.is_some() || span.is_some() {
+                                let sweep = arc_sweep(a);
+                                if let Some(deg) = start {
+                                    a.start = (deg % 360.).to_radians();
+                                }
+                                a.end = a.start + span.map_or(sweep, |v| v.clamp(0., 100.) * tau / 100.);
+                            }
+                            if let Some(v) = inner {
+                                a.inner_radius = (v / 100.).clamp(0., 1.);
+                            }
+                        }
+                    });
+                }
+                row_end(pane);
+                pane.y += 4.;
+            }
+            NodeKind::Star { .. } | NodeKind::Polygon { .. } => {
+                section_sep(ui, pane, false);
+                title(ui, pane, n.kind.default_name(), None, false);
+                let star = matches!(n.kind, NodeKind::Star { .. });
+                if star {
+                    captions(ui, pane, "Points", "Ratio");
+                } else {
+                    sublabel(ui, pane, "Sides");
+                }
+                let count = common(app, sel, |node| match node.kind {
+                    NodeKind::Star { count, .. } | NodeKind::Polygon { count } => Some(count as f32),
+                    _ => None,
+                })
+                .flatten();
+                if let Some(v) = field::num_field(ui, pane.col(0, 0.), "shape-count", Prefix::None, count, "") {
+                    app.edit_nodes(sel, |node| {
+                        if let NodeKind::Star { count, .. } | NodeKind::Polygon { count } = &mut node.kind {
+                            *count = v.round().clamp(3., 100.) as u32;
+                        }
+                    });
+                }
+                if star {
+                    let ratio = common(app, sel, |node| match node.kind {
+                        NodeKind::Star { inner_ratio, .. } => Some(inner_ratio * 100.),
+                        _ => None,
+                    })
+                    .flatten();
+                    if let Some(v) = field::num_field(ui, pane.col(1, 0.), "star-ratio", Prefix::None, ratio, "%") {
+                        app.edit_nodes(sel, |node| {
+                            if let NodeKind::Star { inner_ratio, .. } = &mut node.kind {
+                                *inner_ratio = (v / 100.).clamp(0., 1.);
+                            }
+                        });
+                    }
+                }
+                row_end(pane);
+                pane.y += 4.;
+            }
+            NodeKind::BooleanOp(op) => {
+                section_sep(ui, pane, false);
+                title(ui, pane, "Boolean operation", None, false);
+                let ops = [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Exclude];
+                let labels = ["Union", "Subtract", "Intersect", "Exclude"].map(|v| crate::i18n::tr(v).to_string());
+                let r = pane.rect(theme::SECTION_CONTENT_X, 0., theme::SECTION_CONTENT_W + 24., theme::FIELD_HEIGHT);
+                widgets::record(ui, "boolean-mode", r);
+                let same_op = sel.iter().all(|id| app.doc.get(*id).is_some_and(|node| matches!(&node.kind,NodeKind::BooleanOp(other) if other==op)));
+                let label = if same_op { &labels[ops.iter().position(|v| v == op).unwrap_or(0)] } else { crate::i18n::tr("Mixed") };
+                if let Some(i) = dropdown(ui, r, "boolean-mode", label, &labels) {
+                    app.edit_nodes(sel, |node| node.kind = NodeKind::BooleanOp(ops[i]));
+                }
+                row_end(pane);
+                pane.y += 4.;
+            }
+            _ => {}
+        }
+    }
+    if single && (editing || matches!(n.kind, NodeKind::Vector { .. })) {
+        section_sep(ui, pane, false);
+        title(ui, pane, "Vector", None, false);
+        let r = pane.rect(theme::SECTION_CONTENT_X, 0., theme::SECTION_CONTENT_W + 24., theme::FIELD_HEIGHT);
+        widgets::record(ui, "edit-vector", r);
+        if crate::comments::ui::button(ui, r, "edit-vector", if editing { "Done" } else { "Edit vector" }, false, true).clicked() {
+            if editing {
+                crate::canvas::vector::exit(app);
+            } else {
+                crate::canvas::vector::enter(app, id);
+            }
+        }
+        row_end(pane);
+        pane.y += 4.;
+    }
+    for (index, paint) in n.fills.iter().enumerate() {
+        let PaintKind::Image { image_ref, .. } = &paint.kind else { continue };
+        // Only edit corresponding image fills. Never replace unrelated paints in a mixed selection.
+        let mode = |node: &Node| match node.fills.get(index).map(|p| &p.kind) {
+            Some(PaintKind::Image { scale_mode, .. }) => Some(*scale_mode),
+            _ => None,
+        };
+        if !sel.iter().all(|id| app.doc.get(*id).and_then(mode).is_some()) {
+            continue;
+        }
+        let current_mode = common(app, sel, mode).flatten();
+        section_sep(ui, pane, false);
+        title(ui, pane, "Image", None, false);
+        let modes = [ImageScaleMode::Fill, ImageScaleMode::Fit, ImageScaleMode::Tile];
+        let labels = ["Fill", "Fit", "Tile"].map(|s| crate::i18n::tr(s).to_string());
+        let current = match current_mode {
+            Some(ImageScaleMode::Crop) => crate::i18n::tr("Crop"),
+            Some(value) => &labels[modes.iter().position(|m| *m == value).unwrap_or(0)],
+            None => crate::i18n::tr("Mixed"),
+        };
+        let r = if single { pane.col(0, 0.) } else { pane.rect(theme::SECTION_CONTENT_X, 0., theme::SECTION_CONTENT_W + 24., theme::FIELD_HEIGHT) };
+        widgets::record(ui, &format!("image-mode-{index}"), r);
+        if let Some(i) = dropdown(ui, r, ("image-mode", index), current, &labels) {
+            app.edit_nodes(sel, |node| {
+                if let Some(Paint { kind: PaintKind::Image { scale_mode, .. }, .. }) = node.fills.get_mut(index) {
+                    *scale_mode = modes[i];
+                }
+            });
+        }
+        let r = pane.col(1, 0.);
+        if single && crate::comments::ui::button(ui, r, ("replace-image", index), "Replace…", false, true).clicked() {
+            if let Some(path) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "webp"]).pick_file() {
+                if let Err(e) = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| replace_image(app, id, index, bytes)) {
+                    app.show_toast(e, true);
+                }
+            }
+        }
+        row_end(pane);
+        if single && matches!(n.kind, NodeKind::Rectangle) {
+            if let Some(bytes) = app.doc.images.get(image_ref) {
+                let cache = ui.id().with(("source-size", image_ref, bytes.len()));
+                let size = ui.data_mut(|data| {
+                    *data.get_temp_mut_or_insert_with(cache, || {
+                        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
+                    })
+                });
+                if let Some((w, h)) = size {
+                    let r = pane.rect(theme::SECTION_CONTENT_X, 0., theme::SECTION_CONTENT_W + 24., theme::FIELD_HEIGHT);
+                    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, format!("{w} × {h} px"), theme::font_small_medium(), theme::TEXT_SECONDARY);
+                    let button = Rect::from_min_max(Pos2::new(r.right() - 100., r.top()), r.max);
+                    widgets::record(ui, &format!("image-original-{index}"), button);
+                    let changed = n.size != DVec2::new(w as f32, h as f32);
+                    if crate::comments::ui::button(ui, button, ("image-original", index), "Original size", false, changed).clicked() {
+                        resize_selection(app, sel, Some(w as f32), Some(h as f32));
+                    }
+                    row_end(pane);
+                }
+            }
+        }
+        pane.y += 4.;
+    }
+}
+
 fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     let Some(n0) = app.doc.get(sel[0]).map(|n| resolve_node(&app.doc, n).into_owned()) else { return };
     let multi = sel.len() > 1;
-    let is_text = matches!(n0.kind, NodeKind::Text(_));
-    let is_frame = n0.kind.frame_props().is_some();
-    let is_line = matches!(n0.kind, NodeKind::Line);
-    let parent_al = n0.parent.and_then(|p| app.doc.get(p)).and_then(|p| p.kind.frame_props()).map(|f| f.auto_layout.is_some()).unwrap_or(false);
+    let all = |test: fn(&Node) -> bool| sel.iter().all(|id| app.doc.get(*id).is_some_and(test));
+    let is_text = all(|n| matches!(n.kind, NodeKind::Text(_)));
+    let is_frame = all(|n| n.kind.frame_props().is_some());
+    let is_line = all(|n| matches!(n.kind, NodeKind::Line));
+    let fit_containers = all(|n| matches!(n.kind, NodeKind::Section) || n.kind.frame_props().is_some());
+    let has_section = sel.iter().any(|id| app.doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Section)));
+    let has_radius = all(|n| matches!(n.kind, NodeKind::Rectangle) || n.kind.frame_props().is_some());
+    let fillable = all(|n| !matches!(n.kind, NodeKind::Line | NodeKind::Text(_)));
+    let uniform_fills = !multi || sel.iter().all(|id| app.doc.get(*id).is_some_and(|n| n.fills == n0.fills));
+    let uniform_stroke = !multi || sel.iter().all(|id| app.doc.get(*id).is_some_and(|n| n.stroke == n0.stroke));
+    let uniform_fx = !multi || sel.iter().all(|id| app.doc.get(*id).is_some_and(|n| n.effects == n0.effects));
+    let can_create = all(|n| !matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_) | NodeKind::Section | NodeKind::Instance { .. }));
+    let parent_al = !multi && n0.parent.and_then(|p| app.doc.get(p)).and_then(|p| p.kind.frame_props()).is_some_and(|f| f.auto_layout.is_some());
     let parent_frame = n0.parent.and_then(|p| app.doc.get(p)).map(|p| p.kind.frame_props().is_some()).unwrap_or(false);
 
+    let linked = |n: &Node| is_linked(n) && !in_slot(&app.doc, n.id);
+    let style_lock = sel.iter().any(|id| app.doc.get(*id).is_some_and(linked));
+    let inner_lock = sel.iter().any(|id| app.doc.get(*id).is_some_and(|n| crate::ops::is_protected_layer(&app.doc, n)));
     // ---- header: name + quick toggles
     pane.y += theme::RIGHT_SELECTION_HEADER_Y - theme::RIGHT_CONTENT_TOP;
     let is_main = !multi && matches!(n0.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_));
@@ -578,8 +843,6 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         MultiEdit,
         AddVariant,
         Configure,
-        GoToMain,
-        Reset,
         More,
     }
     let mut btns: Vec<(Hdr, Icon, &str, bool)> = Vec::new();
@@ -595,8 +858,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         let config_open = matches!(app.ui.comp_dialog.as_ref().map(|d| &d.kind), Some(super::comp_dialogs::Kind::Config { .. }));
         btns.push((Hdr::Configure, Icon::StrokeSettings, "Component configuration", config_open));
     } else if is_inst {
-        btns.push((Hdr::GoToMain, Icon::Component, "Go to main component", false));
-        btns.push((Hdr::Reset, Icon::Reset, "Reset all changes", false));
+        // The source link is below the swap dropdown. Reset lives in More.
     } else if nested_inst {
         btns.push((Hdr::ApplySwap, Icon::SwapProp, "Apply instance swap property", false));
         if app.multi_edit_available() {
@@ -611,7 +873,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         if let Some((_, on)) = app.slot_target() {
             btns.push((Hdr::ConvertSlot, Icon::Radius, if on { "Remove slot" } else { "Convert to slot (Ctrl+Shift+S)" }, on));
         }
-    } else if is_section {
+    } else if is_section || !can_create || inner_lock {
         // Sections only offer the layer menu.
     } else {
         btns.push((Hdr::Create, Icon::Component, "Create component", false));
@@ -627,6 +889,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     let first_x = slot_x(0) - if split { theme::SPLIT_CHEVRON_W + 4.0 } else { 0.0 };
     let name_w = (first_x - theme::RIGHT_NAME_FIELD_X - 8.0).min(theme::RIGHT_NAME_FIELD_W);
     let name_r = pane.rect(theme::RIGHT_NAME_FIELD_X - 1.0, 0.0, name_w, theme::FIELD_HEIGHT);
+    let header_y = pane.y;
     if multi {
         ui.painter().text(
             Pos2::new(name_r.left() + 8.0, name_r.center().y),
@@ -635,26 +898,98 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
             theme::font_large(),
             theme::TEXT,
         );
+    } else if is_inst {
+        let inst = sel[0];
+        let name = app.main_of(inst).and_then(|c| app.doc.get(a11y_doc::props_owner(&app.doc, c))).map(|n| n.name.as_str()).unwrap_or(&n0.name);
+        let label = widgets::elide(ui.painter(), name, &theme::font_large_strong(), name_r.width() - 24.);
+        let width = widgets::text_width(ui.painter(), &label, &theme::font_large_strong());
+        let resp = ui.interact(name_r, ui.id().with(("instance-swap", inst)), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(name_r, theme::cr(4), theme::BG_HOVER);
+        }
+        ui.painter().text(Pos2::new(name_r.left() + 4., name_r.center().y), Align2::LEFT_CENTER, label, theme::font_large_strong(), theme::TEXT);
+        icons::paint(ui.painter(), Icon::ChevronDown, Pos2::new(name_r.left() + width + 14., name_r.center().y), 12., theme::ICON_SECONDARY);
+        widgets::record(ui, "instance-swap", name_r);
+        widgets::record(ui, "inspector-layer-name", name_r);
+        if resp.clicked() {
+            super::comp_dialogs::open_swap(app, name_r, inst, None);
+        }
     } else {
-        let id = ui.id().with("sel-name");
-        if ui.rect_contains_pointer(name_r) || ui.memory(|m| m.has_focus(id)) {
+        let id = ui.id().with(("sel-name", sel[0]));
+        let editable_name = app.can_rename(sel[0]);
+        if (editable_name || (is_frameish && !inner_lock && !super::layers::is_component_like(&n0)))
+            && (ui.rect_contains_pointer(name_r) || (!is_frameish && ui.memory(|m| m.has_focus(id))))
+        {
             let col = if ui.memory(|m| m.has_focus(id)) { theme::BORDER_SELECTED } else { theme::BORDER };
             ui.painter().rect_stroke(name_r, theme::cr(theme::RADIUS_MEDIUM), Stroke::new(1.0, col), StrokeKind::Inside);
         }
-        let comp = matches!(n0.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_) | NodeKind::Instance { .. }) || n0.component.source.is_some();
-        if is_frameish && !comp {
+        let comp = super::layers::is_component_like(&n0);
+        if is_frameish && !comp && !inner_lock {
             // Figma shows the layer type here ("Frame ⌄"): switch between Frame, Group and Section.
             kind_switcher(app, ui, name_r, sel[0], &n0);
-        } else if let Some(s) = field::edit_text(ui, name_r, id, &n0.name, theme::font_large(), if comp { theme::TEXT_COMPONENT } else { theme::TEXT }, 8.0) {
-            app.rename(sel[0], &s);
+            pane.y += theme::FIELD_HEIGHT + 4.;
+            let nr = pane.rect(theme::SECTION_CONTENT_X, 0., theme::SECTION_CONTENT_W + 24., theme::FIELD_HEIGHT);
+            widgets::record(ui, "inspector-layer-name", nr);
+            field::field_bg(ui, nr, id);
+            if !editable_name {
+                widgets::field_text(ui.painter(), nr, 8., 8., &n0.name, theme::font_body(), theme::TEXT_SECONDARY);
+            } else if let Some(name) = field::edit_text(ui, nr, id, &n0.name, theme::font_body(), theme::TEXT, 8.) {
+                app.rename(sel[0], &name);
+            }
+        } else {
+            let color = if comp { theme::TEXT_COMPONENT } else { theme::TEXT };
+            let label = if super::layers::is_image(&n0) {
+                "Image"
+            } else if matches!(n0.kind, NodeKind::BooleanOp(_)) {
+                "Boolean"
+            } else {
+                n0.kind.default_name()
+            };
+            super::layers::paint_node_icon(ui.painter(), &n0, Pos2::new(name_r.left() + 9., name_r.center().y), color);
+            let mut text_r = name_r;
+            text_r.min.x += 18.;
+            if ui.rect_contains_pointer(text_r)
+                && !ui.memory(|m| m.has_focus(id))
+                && ui.painter().layout_no_wrap(n0.name.clone(), theme::font_large(), color).size().x > text_r.width() - 8.
+            {
+                egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), id.with("name-tip"), text_r).show(|ui| {
+                    ui.label(&n0.name);
+                });
+            }
+            widgets::record(ui, "inspector-layer-name", text_r);
+            if !editable_name {
+                widgets::field_text(ui.painter(), text_r, 4., 4., &n0.name, theme::font_large(), color);
+            } else if let Some(s) = field::edit_text(ui, text_r, id, &n0.name, theme::font_large(), color, 4.) {
+                app.rename(sel[0], &s);
+            }
+            if !is_main && (comp || n0.name != label) {
+                let caption = if matches!(n0.kind, NodeKind::ComponentSet(_)) {
+                    let count = n0.children.iter().filter(|id| app.doc.get(**id).is_some_and(|n| matches!(n.kind, NodeKind::Component(_)))).count();
+                    format!("{}  ·  {} {}", crate::i18n::tr(label), count, crate::i18n::tr(if count == 1 { "variant" } else { "variants" }))
+                } else {
+                    crate::i18n::tr(label).to_string()
+                };
+                ui.painter().text(
+                    Pos2::new(name_r.left() + 22., name_r.bottom() + 7.),
+                    Align2::LEFT_CENTER,
+                    caption,
+                    theme::font_small_medium(),
+                    if comp { color } else { theme::TEXT_SECONDARY },
+                );
+                pane.y += 16.;
+            }
         }
     }
     for (i, (what, icon, tip, on)) in btns.iter().enumerate() {
         let shift = if split && i == 0 { theme::SPLIT_CHEVRON_W + 4.0 } else { 0.0 };
-        let r = pane.rect(slot_x(i) - 1.0 - shift, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+        let r = pane.rect(slot_x(i) - 1.0 - shift, header_y - pane.y, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
         if *what == Hdr::Create {
-            let cr =
-                pane.rect(slot_x(0) - 1.0 - 4.0 + theme::PANEL_ACTION_BUTTON - theme::SPLIT_CHEVRON_W, 0.0, theme::SPLIT_CHEVRON_W, theme::PANEL_ACTION_BUTTON);
+            let cr = pane.rect(
+                slot_x(0) - 1.0 - 4.0 + theme::PANEL_ACTION_BUTTON - theme::SPLIT_CHEVRON_W,
+                header_y - pane.y,
+                theme::SPLIT_CHEVRON_W,
+                theme::PANEL_ACTION_BUTTON,
+            );
             create_component_menu(app, ui, cr, r);
         }
         widgets::record(ui, &format!("hdr:{tip}"), r);
@@ -689,8 +1024,6 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
                         ))
                     };
                 }
-                Hdr::GoToMain => app.go_to_main_with_return(),
-                Hdr::Reset => app.reset_selection(),
                 // An instance's ⋯ is Figma's instance menu; other layers get the layer menu.
                 Hdr::More if is_inst => app.ui.inst_menu = if app.ui.inst_menu.is_some() { None } else { Some(r) },
                 Hdr::More => app.ui.ctx_menu = Some(r.left_bottom()),
@@ -718,7 +1051,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     }
     pane.y += theme::FIELD_HEIGHT + 8.0;
     // A main component's Properties sit in the header block, as in Figma.
-    if !is_main {
+    if !is_main && !is_inst {
         section_sep(ui, pane, false);
     } else {
         pane.y -= 8.0;
@@ -728,11 +1061,10 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     }
     // Instances keep their source design (component spec 03/04): styles are shown but
     // disabled; inner layers also keep their position and size. Slot content stays free.
-    let linked = |n: &Node| is_linked(n) && !in_slot(&app.doc, n.id);
-    let style_lock = sel.iter().any(|id| app.doc.get(*id).is_some_and(linked));
-    let inner_lock = sel.iter().any(|id| app.doc.get(*id).is_some_and(|n| crate::ops::is_protected_layer(&app.doc, n)));
-    if style_lock {
-        sublabel(ui, pane, "Styles are set by the main component. Edit text and icons here.");
+    if style_lock && !is_inst {
+        let r = pane.rect(theme::SECTION_CONTENT_X, 6., theme::SECTION_CONTENT_W, 18.);
+        let height = super::comp_dialogs::info_row(ui, r, Icon::Info, theme::TEXT_TERTIARY, "Styles are set by the main component. Edit text and icons here.");
+        pane.y += height + 12.;
     }
     // ---- Vertex: shown while the vector is in point editing mode
     if !multi && app.canvas.vedit.as_ref().is_some_and(|v| v.id == sel[0]) {
@@ -747,7 +1079,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         let cons_r = pane.rect(theme::SECTION_TRAILING_X, 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
         title(ui, pane, "Position", None, false);
         // Constraints (child of a frame without auto layout) open from the title, as in Figma.
-        let cons_id = egui::Id::new("position-constraints-open");
+        let cons_id = ui.id().with("position-constraints-open");
         let cons_open = ui.data(|d| d.get_temp::<bool>(cons_id)).unwrap_or(false);
         let absolute = n0.layout_child.absolute;
         if parent_al && !multi {
@@ -792,7 +1124,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         if has_cons && (cons_open || parent_al) {
             constraints_ui(app, ui, pane, sel, &n0);
         }
-        if matches!(n0.kind, NodeKind::Section) {
+        if has_section {
             pane.y += 4.0;
             return;
         }
@@ -828,7 +1160,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     // ---- Layout (Figma UI3). Frames: "Layout" (Resize to fit, Add auto layout) or "Auto
     // layout" (its toggle) with Flow, Dimensions / Resizing, alignment grid + Gap, Padding and
     // Clip content. Sections: dimensions only. Several layers or a component set: Spacing.
-    let is_section = matches!(n0.kind, NodeKind::Section);
+
     let is_set = !multi && matches!(n0.kind, NodeKind::ComponentSet(_));
     if is_frame && !multi {
         let al = n0.kind.frame_props().and_then(|f| f.auto_layout);
@@ -926,12 +1258,10 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
             section_sep(ui, pane, false);
             let fit = pane.rect(theme::SECTION_TRAILING_X, 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
             title(ui, pane, "Layout", None, false);
-            if is_section || (multi && sel.iter().all(|id| app.doc.get(*id).is_some_and(|n| n.kind.frame_props().is_some()))) {
+            if !style_lock && fit_containers && sel.iter().any(|id| app.doc.get(*id).is_some_and(|n| !n.children.is_empty())) {
                 widgets::record(ui, "layout-fit", fit);
                 if widgets::icon_button(ui, fit, "layout-fit", Icon::ResizeToFit, false, "Resize to fit").clicked() {
-                    for id in sel.iter().copied() {
-                        app.resize_to_fit(id);
-                    }
+                    app.resize_many_to_fit(sel);
                 }
             }
             if parent_al || (is_text && !multi) {
@@ -951,7 +1281,10 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         if style_lock {
             ui.disable();
         }
-        if let NodeKind::Text(t) = &n0.kind {
+        if !inner_lock && !style_lock {
+            geometry_section(app, ui, pane, &n0, sel);
+        }
+        if let (true, NodeKind::Text(t)) = (is_text, &n0.kind) {
             section_sep(ui, pane, false);
             title(ui, pane, "Typography", None, false);
             super::typography::section(app, ui, pane, sel, t);
@@ -980,7 +1313,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
             );
             super::components::apply_prop_button(app, ui, link, sel[0], OverrideField::Visible);
         }
-        let has_radius = !matches!(n0.kind, NodeKind::Text(_) | NodeKind::Line | NodeKind::Group | NodeKind::Vector { .. });
+
         if has_radius {
             // Second caption on the same line as "Opacity", over the radius column.
             let r = pane.rect(theme::FIELD_COL_X[1], 0.0, theme::SECTION_CONTENT_W, theme::SUBLABEL_HEIGHT);
@@ -999,10 +1332,10 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
             let o = (v / 100.0).clamp(0.0, 1.0);
             app.edit_nodes(sel, |n| n.opacity = o);
         }
-        let corners_id = egui::Id::new("appearance-corners-open");
+        let corners_id = ui.id().with("appearance-corners-open");
         let corners_open = ui.data(|d| d.get_temp::<bool>(corners_id)).unwrap_or(false);
         if has_radius {
-            let rad = common(app, sel, |n| n.corner_radii[0]);
+            let rad = common(app, sel, |n| n.corner_radii).filter(|r| r.iter().all(|v| *v == r[0])).map(|r| r[0]);
             let rad_r = pane.col(1, 0.0);
             let radius_keys = ["topLeftRadius", "topRightRadius", "bottomRightRadius", "bottomLeftRadius"];
             if let Some(v) =
@@ -1038,12 +1371,14 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         pane.y += 4.0;
 
         // ---- Fill
-        if matches!(n0.kind, NodeKind::Text(_)) {
+        if is_text {
             // Text colour lives in the text style, not in `Node::fills`.
             section_sep(ui, pane, false);
             title(ui, pane, "Fill", None, false);
             super::typography::fill_section(app, ui, pane, sel);
-        } else if !is_line {
+        } else if fillable && !uniform_fills {
+            mixed_row(ui, pane, "Fill");
+        } else if fillable {
             section_sep(ui, pane, false);
             if paint_title(app, ui, pane, sel, "Fill", false, n0.fills.is_empty()) {
                 let paint = Paint::solid(Color::from_hex(&format!("{:06X}", theme::DEFAULT_SHAPE_FILL)).unwrap_or(Color::WHITE));
@@ -1063,11 +1398,17 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         }
 
         // ---- Stroke
-        section_sep(ui, pane, false);
-        super::stroke::section(app, ui, pane, sel, &n0);
+        if uniform_stroke {
+            section_sep(ui, pane, false);
+            super::stroke::section(app, ui, pane, sel, &n0);
+        } else {
+            mixed_row(ui, pane, "Stroke");
+        }
 
         // ---- Effects (sections have none in Figma)
-        if !matches!(n0.kind, NodeKind::Section) {
+        if !has_section && !uniform_fx {
+            mixed_row(ui, pane, "Effects");
+        } else if !has_section {
             section_sep(ui, pane, false);
             super::effects::section(app, ui, pane, sel, &n0.effects);
         }
@@ -1081,13 +1422,20 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     });
 
     // ---- Selection colors / Styles
-    selection_colors_section(app, ui, pane, sel);
-    if !app.doc.styles.is_empty() {
-        section_sep(ui, pane, false);
-        title(ui, pane, "Styles", None, false);
-        styles_list(app, ui, pane, sel);
+    if style_lock && is_inst {
+        // Linked colors are inspectable. Changes still belong to the main component.
+        ui.scope(|ui| {
+            ui.disable();
+            selection_colors_section(app, ui, pane, sel);
+        });
+    } else if !style_lock {
+        selection_colors_section(app, ui, pane, sel);
+        if !is_line && app.doc.styles.values().any(|v| matches!(v, Style::Fill(_)) || is_text && matches!(v, Style::Text(_))) {
+            section_sep(ui, pane, false);
+            title(ui, pane, "Styles", None, false);
+            styles_list(app, ui, pane, sel);
+        }
     }
-
     // ---- Export
     section_sep(ui, pane, false);
     pane.y += super::export::section(app, ui, pane.x0, pane.oy + pane.y, sel);
@@ -1304,7 +1652,9 @@ fn dimensions_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], is
     let w_new = var_bind::numeric(app, ui, wr, sel, &["width"], |ui| field::num_field(ui, wr, "w", Prefix::Text("W"), ws, ""));
     let h_new = if is_line { None } else { var_bind::numeric(app, ui, hr, sel, &["height"], |ui| field::num_field(ui, hr, "h", Prefix::Text("H"), hs, "")) };
     resize_keeping_ratio(app, sel, w_new, h_new);
-    proportions_button(app, ui, pane, sel);
+    if !is_line {
+        proportions_button(app, ui, pane, sel);
+    }
     row_end(pane);
 }
 
@@ -1932,7 +2282,7 @@ fn apply_picker(doc: &mut Document, p: &mut Picker) {
 }
 
 /// Reads the page colour under `pos` (screen space) by rendering a 1x1 pixel of the page.
-fn sample_canvas(app: &App, pos: Pos2) -> Option<[u8; 3]> {
+pub(crate) fn sample_canvas(app: &App, pos: Pos2) -> Option<[u8; 3]> {
     use a11y_render::tiny_skia::Pixmap;
     let p = app.view.to_page(app.canvas_rect.min, pos);
     let vp = a11y_render::Viewport { offset: DVec2::new(p.x - 0.5, p.y - 0.5), zoom: 1.0, dpr: 1.0 };
@@ -2289,6 +2639,30 @@ pub fn preset_popup(app: &mut App, spec: &str, screen: Vec2) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn panel_by_selection_replace_image_and_undo() {
+        let mut d = Document::new("images");
+        let page = d.add_page("P");
+        let id = d.alloc_id();
+        let mut n = Node::rectangle(id, a11y_doc::Rect::new(1., 2., 120., 80.));
+        let mut paint = Paint::solid(Color::WHITE);
+        paint.kind = PaintKind::Image { image_ref: "original".into(), scale_mode: ImageScaleMode::Fit };
+        paint.opacity = 0.75;
+        n.fills = vec![paint.clone()];
+        d.insert(page, n).unwrap();
+        let mut app = App::new(d);
+        assert!(replace_image(&mut app, id, 0, vec![0]).is_err());
+        assert!(app.doc.images.is_empty());
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        replace_image(&mut app, id, 0, bytes.into_inner()).unwrap();
+        let n = app.doc.get(id).unwrap();
+        assert_eq!(n.size, DVec2::new(120., 80.));
+        assert_eq!(n.fills[0].opacity, 0.75);
+        assert!(matches!(&n.fills[0].kind,PaintKind::Image{image_ref,scale_mode:ImageScaleMode::Fit} if app.doc.images.contains_key(image_ref)));
+        assert!(app.undo());
+        assert_eq!(app.doc.get(id).unwrap().fills[0], paint);
+    }
     #[test]
     fn color_conversion_roundtrip() {
         let c = Color::rgba(0x12, 0x34, 0x56, 255);

@@ -99,12 +99,12 @@ fn user_overrides(doc: &Document, before: &BTreeMap<NodeId, Node>, old: &Node, n
 }
 
 /// Whether a placed instance may change `f` itself (component spec 03 and 04): the text of a
-/// text layer, which component a nested instance shows (icon swap), layer names and the lock
+/// text layer, which component a nested instance shows (icon swap) and the lock
 /// toggle; the instance as a whole may also be resized. Everything else (fills, strokes,
 /// effects, radius, typography, spacing and layout) is set by its main component.
 pub fn instance_may_change(f: OverrideField, top: bool) -> bool {
     match f {
-        OverrideField::Characters | OverrideField::MainComponent | OverrideField::Name | OverrideField::Locked => true,
+        OverrideField::Characters | OverrideField::MainComponent | OverrideField::Locked => true,
         OverrideField::Size => top,
         _ => false,
     }

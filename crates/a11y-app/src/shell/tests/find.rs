@@ -184,7 +184,7 @@ fn layer_filter_narrows_the_tree_and_clears_with_escape() {
 }
 
 #[test]
-fn double_clicking_a_layer_row_focuses_that_layer() {
+fn double_clicking_a_layer_icon_focuses_that_layer() {
     let mut s = Sim::new();
     let mut doc = a11y_doc::Document::new("Layer focus");
     let page = doc.add_page("Page 1");
@@ -201,8 +201,7 @@ fn double_clicking_a_layer_row_focuses_that_layer() {
     s.frame(vec![]);
 
     for &id in &layers {
-        let row = s.rect_of(&format!("layer-row-{}", id.0));
-        let click = Pos2::new(row.left() + 84.0, row.center().y);
+        let click = s.rect_of(&format!("layer-icon-{}", id.0)).center();
         let previous_view = s.app().view;
         s.click(click);
         assert_eq!(s.app().selection, [id]);

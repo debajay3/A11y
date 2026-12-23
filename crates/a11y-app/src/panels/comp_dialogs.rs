@@ -96,12 +96,13 @@ pub enum Kind {
 #[derive(Clone, Debug)]
 pub struct Dialog {
     pub anchor: Rect,
+    results: Results,
     pub kind: Kind,
 }
 
 impl Dialog {
     pub fn new(anchor: Rect, kind: Kind) -> Self {
-        Self { anchor, kind }
+        Self { anchor, kind, results: Results::default() }
     }
 
     /// "Create component property" for `owner`.
@@ -225,7 +226,7 @@ fn line_edit(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, hint: &str, foc
         .min_size(rect.size())
         .desired_width(rect.width());
     let out = ui.put(rect, te);
-    if focus {
+    if focus && !focused {
         out.request_focus();
         if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
             let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
@@ -489,7 +490,7 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                 .unwrap_or_default();
             let mut names = names.clone();
             names.sort_by_key(|(c, _)| !preferred.contains(c));
-            let n_pref = names.iter().filter(|(c, _)| preferred.contains(c)).count();
+
             let list: Vec<&(NodeId, String)> = names
                 .iter()
                 .filter(|(c, n)| {
@@ -508,33 +509,65 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                 let mut y = body.top() + 8.0;
                 let sr = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, 28.0));
                 widgets::record(ui, "swap-search", sr);
-                let enter = line_edit(ui, sr, Id::new("swap-search"), query, "Search", true);
+                let area = Rect::from_min_size(Pos2::new(x - 8., y + 36.), Vec2::new(w + 16., rows as f32 * 28.));
+                let enter = d.results.update(ui, area, 28., list.len(), query);
+                line_edit(ui, sr, Id::new("swap-search"), query, "Search components", true);
+                if query.to_lowercase() != q {
+                    ctx.request_repaint();
+                    return;
+                }
                 y += 36.0;
                 if list.is_empty() {
                     label(ui, x, y, "No components found");
                 }
-                for (i, (c, n)) in list.iter().take(10).enumerate() {
-                    let r = Rect::from_min_size(Pos2::new(x - 8.0, y), Vec2::new(w + 16.0, 28.0));
-                    widgets::record(ui, &format!("swap:{n}"), r);
-                    let resp = ui.interact(r, ui.id().with(("swap-row", c.0)), Sense::click());
-                    let p = ui.painter();
-                    if resp.hovered() || Some(*c) == mine {
-                        p.rect_filled(r, theme::cr(theme::RADIUS_MEDIUM), if resp.hovered() { theme::BG_HOVER } else { theme::BG_SECONDARY });
-                    }
-                    icons::paint(
-                        p,
-                        if i < n_pref && q.is_empty() { Icon::Ok } else { Icon::Component },
-                        Pos2::new(x + 6.0, r.center().y),
-                        12.0,
-                        theme::TEXT_COMPONENT,
-                    );
-                    let shown = widgets::elide(p, n, &theme::font_body(), w - 24.0);
-                    p.text(Pos2::new(x + 20.0, r.center().y), Align2::LEFT_CENTER, shown, theme::font_body(), theme::TEXT);
-                    if resp.clicked() || (enter && i == 0) {
-                        picked = Some(*c);
-                    }
-                    y += 28.0;
+                if enter {
+                    picked = Some(list[d.results.selected].0);
                 }
+                super::clipped(ui, area, |ui| {
+                    y -= d.results.offset;
+                    for (i, (c, n)) in list.iter().enumerate() {
+                        if y >= area.bottom() {
+                            break;
+                        }
+                        if y + 28. <= area.top() {
+                            y += 28.;
+                            continue;
+                        }
+                        let r = Rect::from_min_size(Pos2::new(x - 8.0, y), Vec2::new(w + 16.0, 28.0));
+                        widgets::record(ui, &format!("swap:{n}"), r);
+                        let resp = ui.interact(r, ui.id().with(("swap-row", c.0)), Sense::click());
+                        if resp.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
+                            d.results.selected = i;
+                        }
+                        let p = ui.painter();
+                        if resp.hovered() || i == d.results.selected || Some(*c) == mine {
+                            p.rect_filled(
+                                r,
+                                theme::cr(theme::RADIUS_MEDIUM),
+                                if i == d.results.selected {
+                                    theme::BG_SELECTED
+                                } else if resp.hovered() {
+                                    theme::BG_HOVER
+                                } else {
+                                    theme::BG_SECONDARY
+                                },
+                            );
+                        }
+                        icons::paint(
+                            p,
+                            if preferred.contains(c) { Icon::Ok } else { Icon::Component },
+                            Pos2::new(x + 6.0, r.center().y),
+                            12.0,
+                            theme::TEXT_COMPONENT,
+                        );
+                        let shown = widgets::elide(p, n, &theme::font_body(), w - 24.0);
+                        p.text(Pos2::new(x + 20.0, r.center().y), Align2::LEFT_CENTER, shown, theme::font_body(), theme::TEXT);
+                        if resp.clicked() {
+                            picked = Some(*c);
+                        }
+                        y += 28.0;
+                    }
+                });
             });
             if let Some(c) = picked {
                 match prop.clone() {
@@ -730,35 +763,58 @@ fn prop_form(ui: &mut Ui, body: Rect, f: &mut PropForm, names: &[(NodeId, String
 
 // ---------------------------------------------------------------- Quick insert
 
+/// One scroll model for the swap and insert menus. A keyboard move scrolls
+/// the active row into view even if the mouse is parked over another row.
+#[derive(Clone, Debug, Default)]
+struct Results {
+    query: String,
+    selected: usize,
+    offset: f32,
+}
+impl Results {
+    fn update(&mut self, ui: &Ui, area: Rect, row: f32, count: usize, query: &str) -> bool {
+        if self.query != query {
+            *self = Self { query: query.to_owned(), ..Default::default() };
+        }
+        let (down, up, enter) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            )
+        });
+        self.selected = (self.selected + usize::from(down)).saturating_sub(usize::from(up)).min(count.saturating_sub(1));
+        let height = row * count as f32;
+        super::wheel_scroll(ui, area, &mut self.offset, height);
+        if down || up {
+            let y = self.selected as f32 * row;
+            self.offset = self.offset.min(y).max(y + row - area.height());
+        }
+        super::scrollbar(ui, area, self.offset, height);
+        enter && count > 0
+    }
+}
+
 /// Quick insert (Shift+I): search the file's components and insert one at the view centre.
 pub fn quick_insert(app: &mut App, ctx: &Context) {
     let Some(mut query) = app.ui.quick_insert.take() else { return };
     let screen = ctx.content_rect();
-    let names: Vec<(NodeId, String)> = all_components(&app.doc).into_iter().map(|c| (c, comp_label(&app.doc, c))).collect();
+    let library = app.library_entries();
+    let mut list: Vec<_> = app.local_components().into_iter().map(|e| (Some(e.id), e.name, None)).collect();
+    list.extend(library.iter().map(|e| (None, format!("{}  /  {}", e.library_name, e.name), Some(e))));
     let q = query.to_lowercase();
-    let list: Vec<(NodeId, String)> = names.into_iter().filter(|(_, n)| q.is_empty() || n.to_lowercase().contains(&q)).collect();
+    list.retain(|(_, n, _)| n.to_lowercase().contains(&q));
     let sel_id = Id::new("quick-insert-sel");
-    let mut sel: usize = ctx.data(|d| d.get_temp(sel_id)).unwrap_or(0);
-    let (down, up, enter, esc) = ctx.input_mut(|i| {
-        (
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-        )
-    });
-    if down {
-        sel = (sel + 1).min(list.len().saturating_sub(1));
-    }
-    if up {
-        sel = sel.saturating_sub(1);
-    }
-    sel = sel.min(list.len().saturating_sub(1));
+    let mut results: Results = ctx.data(|d| d.get_temp(sel_id)).unwrap_or_default();
+    let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let rows = list.len().clamp(1, 8);
-    let w = 420.0;
+    let w = 420.0_f32.min((screen.width() - 16.).max(320.));
     let h = 16.0 + 32.0 + 12.0 + rows as f32 * 32.0 + 12.0 + 32.0 + 16.0;
-    let rect = Rect::from_min_size(Pos2::new(screen.center().x - w / 2.0, screen.top() + 120.0), Vec2::new(w, h));
-    let mut insert = enter.then_some(sel);
+    let rect = Rect::from_min_size(
+        Pos2::new(screen.center().x - w / 2.0, (screen.top() + 120.).min(screen.bottom() - h - 8.).max(screen.top() + 8.)),
+        Vec2::new(w, h),
+    );
+    let mut insert = None;
     let mut go_main = false;
     let mut close = esc;
     egui::Area::new(Id::new("quick-insert")).order(egui::Order::Foreground).fixed_pos(screen.min).interactable(true).show(ctx, |ui| {
@@ -768,56 +824,85 @@ pub fn quick_insert(app: &mut App, ctx: &Context) {
         }
         let p = ui.painter().clone();
         widgets::menu_panel(&p, rect, theme::MENU_RADIUS);
+        widgets::hline(&p, rect.left(), rect.right(), rect.bottom() - 56., theme::BORDER);
         let x = rect.left() + 16.0;
         let iw = w - 32.0;
         let mut y = rect.top() + 16.0;
         let sr = Rect::from_min_size(Pos2::new(x, y), Vec2::new(iw, 32.0));
         widgets::record(ui, "quick-insert-search", sr);
+        let area = Rect::from_min_size(Pos2::new(x, y + 44.), Vec2::new(iw, rows as f32 * 32.));
+        let enter = results.update(ui, area, 32., list.len(), &query);
         let before = query.clone();
         line_edit(ui, sr, Id::new("quick-insert-search"), &mut query, "Search components", true);
         if query != before {
-            sel = 0;
+            ctx.request_repaint();
+            return;
         }
         y += 44.0;
         if list.is_empty() {
-            p.text(Pos2::new(x, y + 16.0), Align2::LEFT_CENTER, crate::i18n::tr("No components in this file"), theme::font_body(), theme::TEXT_SECONDARY);
+            p.text(Pos2::new(x, y + 16.0), Align2::LEFT_CENTER, crate::i18n::tr("No matching components"), theme::font_body(), theme::TEXT_SECONDARY);
         }
-        for (i, (c, n)) in list.iter().take(8).enumerate() {
-            let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(iw, 30.0));
-            widgets::record(ui, &format!("quick-insert:{n}"), r);
-            let resp = ui.interact(r, ui.id().with(("qi-row", c.0)), Sense::click());
-            if resp.hovered() {
-                sel = i;
-            }
-            if i == sel {
-                p.rect_filled(r, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SELECTED);
-            }
-            icons::paint(&p, Icon::Component, Pos2::new(r.left() + 14.0, r.center().y), 14.0, theme::TEXT_COMPONENT);
-            p.text(Pos2::new(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, n, theme::font_body(), theme::TEXT);
-            if resp.clicked() {
-                insert = Some(i);
-            }
-            y += 32.0;
+        if enter {
+            insert = Some(results.selected);
         }
+        super::clipped(ui, area, |ui| {
+            let p = ui.painter().clone();
+            y -= results.offset;
+            for (i, (_, n, _)) in list.iter().enumerate() {
+                if y >= area.bottom() {
+                    break;
+                }
+                if y + 32. <= area.top() {
+                    y += 32.;
+                    continue;
+                }
+                let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(iw, 30.0));
+                widgets::record(ui, &format!("quick-insert:{n}"), r);
+                let resp = ui.interact(r, ui.id().with(("qi-row", i)), Sense::click());
+                if resp.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
+                    results.selected = i;
+                }
+                if i == results.selected {
+                    p.rect_filled(r, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SELECTED);
+                }
+                icons::paint(&p, Icon::Component, Pos2::new(r.left() + 14.0, r.center().y), 14.0, theme::TEXT_COMPONENT);
+                let shown = widgets::elide(&p, n, &theme::font_body(), iw - 46.);
+                p.text(Pos2::new(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, shown, theme::font_body(), theme::TEXT);
+                if resp.clicked() {
+                    insert = Some(i);
+                }
+                y += 32.0;
+            }
+        });
         let by = rect.bottom() - 16.0 - 32.0;
         let ins = Rect::from_min_size(Pos2::new(rect.right() - 16.0 - 80.0, by), Vec2::new(80.0, 32.0));
         let gm = Rect::from_min_size(Pos2::new(ins.left() - 8.0 - 170.0, by), Vec2::new(170.0, 32.0));
         widgets::record(ui, "quick-insert-insert", ins);
         widgets::record(ui, "quick-insert-main", gm);
-        if crate::comments::ui::button(ui, gm, "qi-main", "Go to main component", false, !list.is_empty()).clicked() {
+        if crate::comments::ui::button(ui, gm, "qi-main", "Go to main component", false, list.get(results.selected).is_some_and(|entry| entry.0.is_some()))
+            .clicked()
+        {
             go_main = true;
         }
         if crate::comments::ui::button(ui, ins, "qi-insert", "Insert", true, !list.is_empty()).clicked() {
-            insert = Some(sel);
+            insert = Some(results.selected);
         }
     });
-    ctx.data_mut(|d| d.insert_temp(sel_id, sel));
-    if let Some(i) = insert.filter(|i| *i < list.len()) {
-        app.insert_at_view_center(list[i].0);
+    let sel = results.selected;
+    ctx.data_mut(|d| d.insert_temp(sel_id, if close || insert.is_some() || go_main { Results::default() } else { results }));
+    if let Some((id, _, entry)) = insert.and_then(|i| list.get(i)) {
+        if let Some(e) = entry {
+            let at = app.view.to_page(app.canvas_rect.min, app.canvas_rect.center());
+            app.drop_library_asset(&e.library_id, &e.key, at);
+        } else if let Some(id) = id {
+            app.insert_at_view_center(*id);
+        }
         return;
     }
-    if go_main && sel < list.len() {
-        app.go_to_main_component(list[sel].0);
+    if go_main {
+        if let Some((Some(id), _, _)) = list.get(sel) {
+            app.go_to_main_component(*id);
+        }
         return;
     }
     if !close {

@@ -355,7 +355,8 @@ pub fn popup_tree(ctx: &egui::Context, id: Id, pos: Pos2, min_w: f32, items: &[M
                     p.text(Pos2::new(rect.right() - theme::MENU_SHORTCUT_PAD, cy), Align2::RIGHT_CENTER, &it.shortcut, font.clone(), c);
                 }
                 if it.separator_after {
-                    hline(&p, rect.left(), rect.right(), row.bottom() + theme::MENU_SEP_MARGIN, theme::BORDER_MENU);
+                    let inset = if id == Id::new("canvas-menu") { theme::MENU_SEP_MARGIN } else { 0. };
+                    hline(&p, rect.left() + inset, rect.right() - inset, row.bottom() + theme::MENU_SEP_MARGIN, theme::BORDER_MENU);
                 }
             }
         });
