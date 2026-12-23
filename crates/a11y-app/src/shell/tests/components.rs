@@ -1241,3 +1241,28 @@ fn component_sets_hug_their_variants_when_one_moves_or_grows() {
     assert!(s.shell.app.undo());
     assert!(hugs(&s));
 }
+
+#[test]
+fn renaming_property_1_in_a_variant_layer_renames_it_for_the_set() {
+    let mut s = Sim::new();
+    let page = s.app().page;
+    let mut ids = Vec::new();
+    for (i, name) in ["Frame 2", "Frame 3"].into_iter().enumerate() {
+        let d = &mut s.shell.app.doc;
+        let id = d.alloc_id();
+        let mut f = a11y_doc::Node::frame(id, a11y_doc::Rect::new(3000.0 + i as f32 * 120.0, 3000.0, 74.0, 106.0));
+        f.name = name.into();
+        ids.push(d.insert(page, f).unwrap());
+    }
+    s.shell.app.selection = ids.clone();
+    s.shell.app.combine_selection_as_variants();
+    let set = s.app().selection[0];
+    let v3 = s.app().doc.get(set).unwrap().children.iter().copied().find(|c| s.app().doc.get(*c).unwrap().name == "Property 1=Frame 3").expect("Property 1=Frame 3");
+    s.shell.app.rename(v3, "ischecked=false");
+    let variant_props: Vec<String> =
+        s.app().doc.get(set).unwrap().component.props.iter().filter(|d| matches!(d.kind, a11y_doc::PropKind::Variant { .. })).map(|d| d.name.clone()).collect();
+    assert_eq!(variant_props, vec!["ischecked".to_string()], "Property 1 is renamed, not joined by a second property");
+    let mut names: Vec<String> = s.app().doc.get(set).unwrap().children.iter().map(|c| s.app().doc.get(*c).unwrap().name.clone()).collect();
+    names.sort();
+    assert_eq!(names, vec!["ischecked=Frame 2".to_string(), "ischecked=false".to_string()]);
+}

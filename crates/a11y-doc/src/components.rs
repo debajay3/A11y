@@ -377,31 +377,50 @@ pub fn rename_variant_layer(doc: &Document, id: NodeId, input: &str) -> Option<C
     let set_id = set_of_variant(doc, id)?;
     let mut set = doc.get(set_id)?.clone();
     let mut node = doc.get(id)?.clone();
-    let mut pairs = parse_variant_name(&node.name);
+    let old_pairs = parse_variant_name(&node.name);
+    let mut pairs = old_pairs.clone();
     let mut used = BTreeSet::new();
-    // Figma: a new `Key=Value` in a variant's name adds a variant property to the set; every
-    // other variant takes the same value, so all names stay valid.
-    let mut added: Vec<(String, String)> = Vec::new();
-    // New properties need Figma's full form (every part `Key=Value`); bare values are positional.
+    // Figma-style full form (every part `Key=Value`) may rename or add properties;
+    // bare values are positional and only change values.
     let full_form = input.split(',').all(|p| p.contains('='));
+    let mut typed: Vec<(String, String)> = Vec::new();
     for (i, part) in input.split(',').enumerate() {
         let (k, v) = match part.split_once('=') {
-            Some((k, v)) => (k.trim().to_owned(), v.trim()),
-            None => (pairs.get(i)?.0.clone(), part.trim()),
+            Some((k, v)) => (k.trim().to_owned(), v.trim().to_owned()),
+            None => (pairs.get(i)?.0.clone(), part.trim().to_owned()),
         };
-        if !valid_variant_word(&k) || !valid_variant_word(v) || !used.insert(k.clone()) {
+        if !valid_variant_word(&k) || !valid_variant_word(&v) || !used.insert(k.clone()) {
             return None;
         }
-        match pairs.iter_mut().find(|(key, _)| *key == k) {
-            Some(pair) => pair.1 = v.into(),
-            None if !full_form => return None,
-            None => {
-                pairs.push((k.clone(), v.into()));
-                added.push((k, v.into()));
-            }
+        typed.push((k, v));
+    }
+    let new_keys: Vec<String> = typed.iter().map(|(k, _)| k.clone()).filter(|k| !old_pairs.iter().any(|(o, _)| o == k)).collect();
+    if !new_keys.is_empty() && !full_form {
+        return None;
+    }
+    // An existing property left out of the name, with a new one typed in its place, is a rename
+    // of that property for the whole set ("Property 1=Frame 3" → "ischecked=false").
+    let missing: Vec<String> = old_pairs.iter().map(|(k, _)| k.clone()).filter(|k| !used.contains(k)).collect();
+    let renames: Vec<(String, String)> = missing.iter().cloned().zip(new_keys.iter().cloned()).collect();
+    let added: Vec<String> = new_keys.iter().skip(renames.len()).cloned().collect();
+    let rename_key = |k: &str| renames.iter().find(|(o, _)| o == k).map(|(_, n)| n.clone()).unwrap_or_else(|| k.to_string());
+    for p in pairs.iter_mut() {
+        p.0 = rename_key(&p.0);
+    }
+    for (k, v) in &typed {
+        match pairs.iter_mut().find(|(key, _)| key == k) {
+            Some(pair) => pair.1 = v.clone(),
+            None => pairs.push((k.clone(), v.clone())),
         }
     }
+    let added: Vec<(String, String)> = added.iter().map(|k| (k.clone(), pairs.iter().find(|(pk, _)| pk == k).map(|(_, v)| v.clone()).unwrap_or_default())).collect();
     node.name = variant_name(&pairs);
+    // Renamed properties keep their place, values and default in the set.
+    for def in set.component.props.iter_mut() {
+        if let Some((_, new)) = renames.iter().find(|(o, _)| *o == def.name) {
+            def.name = new.clone();
+        }
+    }
     let mut renamed: Vec<(NodeId, String)> = Vec::new();
     for c in components_of(doc, set_id) {
         let Some(n) = doc.get(c) else { continue };
@@ -409,7 +428,7 @@ pub fn rename_variant_layer(doc: &Document, id: NodeId, input: &str) -> Option<C
             renamed.push((c, node.name.clone()));
             continue;
         }
-        let mut other = parse_variant_name(&n.name);
+        let mut other: Vec<(String, String)> = parse_variant_name(&n.name).into_iter().map(|(k, v)| (rename_key(&k), v)).collect();
         for (k, v) in &added {
             if !other.iter().any(|(ok, _)| ok == k) {
                 other.push((k.clone(), v.clone()));
@@ -436,14 +455,18 @@ pub fn rename_variant_layer(doc: &Document, id: NodeId, input: &str) -> Option<C
             cmds.push(Command::Update { node: Box::new(n) });
         }
     }
-    // Instances follow their variant's new values.
+    // Instances follow: renamed keys move over, new keys and this variant's values apply.
     for (c, name) in &renamed {
         let values = parse_variant_name(name);
         for inst in instances_of(doc, *c) {
             let mut n = doc.get(inst)?.clone();
+            for (old, new) in &renames {
+                if let Some(v) = n.component.values.remove(old) {
+                    n.component.values.insert(new.clone(), v);
+                }
+            }
             for (key, value) in &values {
-                let changed = *c == id || added.iter().any(|(k, _)| k == key);
-                if changed {
+                if *c == id || added.iter().any(|(k, _)| k == key) {
                     n.component.values.insert(key.clone(), PropValue::Variant(value.clone()));
                 }
             }
@@ -2643,6 +2666,24 @@ mod tests {
         assert_eq!(f.d.get(big).unwrap().name, "Size=Large, State=Hover");
         let def = f.d.get(set).unwrap().component.props.iter().find(|d| d.name == "State").cloned().unwrap();
         assert!(matches!(&def.kind, PropKind::Variant { options } if options.contains(&"Default".to_string()) && options.contains(&"Hover".to_string())));
+    }
+
+    #[test]
+    fn typing_a_new_key_in_place_of_an_old_one_renames_the_property() {
+        let (mut f, set, small, big) = variant_fixture();
+        let inst_cmd = create_instance(&mut f.d, big, f.page, Vec2::ZERO);
+        apply(&mut f.d, inst_cmd);
+        let inst = *f.d.get(f.page).unwrap().children.last().unwrap();
+        // "Size=Small" → "ischecked=false": Size is renamed for the whole set, not added beside it.
+        let cmd = rename_variant_layer(&f.d, small, "ischecked=false").expect("rename");
+        apply(&mut f.d, cmd);
+        assert_eq!(f.d.get(small).unwrap().name, "ischecked=false");
+        assert_eq!(f.d.get(big).unwrap().name, "ischecked=Large");
+        let names: Vec<_> = f.d.get(set).unwrap().component.props.iter().filter(|d| matches!(d.kind, PropKind::Variant { .. })).map(|d| d.name.clone()).collect();
+        assert_eq!(names, vec!["ischecked".to_string()], "one property, renamed");
+        let def = f.d.get(set).unwrap().component.props.iter().find(|d| d.name == "ischecked").cloned().unwrap();
+        assert_eq!(prop_value(&f.d, inst, &def), PropValue::Variant("Large".into()), "the instance reads the renamed property");
+        assert!(!f.d.get(inst).unwrap().component.values.contains_key("Size"));
     }
 
     #[test]
