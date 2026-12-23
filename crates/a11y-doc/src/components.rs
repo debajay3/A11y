@@ -368,7 +368,8 @@ pub fn variant_layer_label(name: &str) -> String {
     if pairs.is_empty() || pairs.len() != name.split(',').count() {
         return name.to_string();
     }
-    pairs.iter().enumerate().map(|(i, (k, v))| if i == 0 && k != "Property 1" { format!("{k}={v}") } else { v.clone() }).collect::<Vec<_>>().join(", ")
+    // Figma's layers panel: the first property with its name, the rest as values only.
+    pairs.iter().enumerate().map(|(i, (k, v))| if i == 0 { format!("{k}={v}") } else { v.clone() }).collect::<Vec<_>>().join(", ")
 }
 
 /// Update a variant from either its compact label or its full property tuple.
@@ -2666,6 +2667,14 @@ mod tests {
         assert_eq!(f.d.get(big).unwrap().name, "Size=Large, State=Hover");
         let def = f.d.get(set).unwrap().component.props.iter().find(|d| d.name == "State").cloned().unwrap();
         assert!(matches!(&def.kind, PropKind::Variant { options } if options.contains(&"Default".to_string()) && options.contains(&"Hover".to_string())));
+    }
+
+    #[test]
+    fn variant_layer_labels_read_like_figma() {
+        assert_eq!(variant_layer_label("Ischecked=True, Device=Mobile"), "Ischecked=True, Mobile");
+        assert_eq!(variant_layer_label("Property 1=Frame 2, device=True"), "Property 1=Frame 2, True");
+        assert_eq!(variant_layer_label("State=Hover"), "State=Hover");
+        assert_eq!(variant_layer_label("Not a variant name"), "Not a variant name");
     }
 
     #[test]
