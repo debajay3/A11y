@@ -116,7 +116,10 @@ pub fn overlays(app: &App, ui: &Ui, rect: ERect) {
     if let Some(page) = app.doc.get(app.page) {
         for id in &page.children {
             let Some(n) = app.doc.get(*id) else { continue };
-            if !n.visible || !matches!(n.kind, NodeKind::ComponentSet(_)) || n.stroke.paints.iter().any(|p| p.visible) {
+            // Also redraw the default set border in screen space: the 1px world stroke fades to a
+            // sub-pixel hairline when zoomed out, while Figma keeps it a crisp 1px dashed line.
+            let default_border = n.stroke == a11y_doc::component_set_stroke();
+            if !n.visible || !matches!(n.kind, NodeKind::ComponentSet(_)) || (!default_border && n.stroke.paints.iter().any(|p| p.visible)) {
                 continue;
             }
             let bb = world_aabb(&app.doc, *id);
@@ -125,7 +128,8 @@ pub fn overlays(app: &App, ui: &Ui, rect: ERect) {
             let r = ERect::from_two_pos(a, b).shrink(0.5);
             let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
             let st = egui::Stroke::new(1.0, theme::CANVAS_COMPONENT_SET_BORDER);
-            p.extend(egui::Shape::dashed_line(&pts, st, 10.0 * app.view.zoom.clamp(0.4, 1.0), 5.0 * app.view.zoom.clamp(0.4, 1.0)));
+            // Fixed screen-space dashes, so the border looks the same at every zoom level.
+            p.extend(egui::Shape::dashed_line(&pts, st, 6.0, 4.0));
         }
     }
 
