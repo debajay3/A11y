@@ -343,20 +343,14 @@ impl App {
     }
 
     // ------------------------------------------------------------ delete / duplicate
-    pub fn delete_selection(&mut self) {
-        let tops = self.top_selection();
-        if tops.is_empty() {
-            return;
-        }
-        // A main component still used by instances outside the selection stays: deleting it
-        // would leave those instances without a source. Nothing in the selection is removed.
-        let mut in_use = components_in_use(&self.doc, &tops);
+    fn block_used_components(&mut self, tops: &[NodeId]) -> bool {
+        let mut in_use = components_in_use(&self.doc, tops);
         if in_use.is_empty() {
             // Other files of the project using this file's published library count too.
-            in_use = self.library_uses(&tops);
+            in_use = self.library_uses(tops);
         }
         if !in_use.is_empty() {
-            let msg = in_use_message(&self.doc, &tops, &in_use);
+            let msg = in_use_message(&self.doc, tops, &in_use);
             // Offer to locate the instances: the blocked set itself, else the first blocked main.
             let target = tops
                 .iter()
@@ -367,6 +361,19 @@ impl App {
                 Some(t) => self.show_toast_with(msg, true, crate::app::ToastAction::ShowInstances(t)),
                 None => self.show_toast(msg, true),
             }
+            return true;
+        }
+        false
+    }
+
+    pub fn delete_selection(&mut self) {
+        let tops = self.top_selection();
+        if tops.is_empty() {
+            return;
+        }
+        // A main component still used by instances outside the selection stays: deleting it
+        // would leave those instances without a source. Nothing in the selection is removed.
+        if self.block_used_components(&tops) {
             return;
         }
         // Layers inside an instance belong to the main component: they cannot be removed
@@ -518,6 +525,14 @@ impl App {
 
     pub fn cut_selection(&mut self) -> Option<String> {
         if self.read_only() {
+            return None;
+        }
+        let tops = self.top_selection();
+        if self.block_used_components(&tops) {
+            return None;
+        }
+        if tops.iter().any(|id| self.doc.get(*id).is_some_and(|n| is_protected_layer(&self.doc, n))) {
+            self.show_toast(INNER_LAYER_LOCKED, true);
             return None;
         }
         self.copy_selection()?;
@@ -1185,6 +1200,9 @@ impl App {
     /// Deletes a page; the last remaining page can never be deleted.
     pub fn delete_page(&mut self, id: NodeId) -> bool {
         if self.read_only() || self.doc.pages.len() <= 1 || !self.doc.pages.contains(&id) {
+            return false;
+        }
+        if self.block_used_components(&[id]) {
             return false;
         }
         crate::decks::ui::flush_notes(self);

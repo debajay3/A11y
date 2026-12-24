@@ -371,6 +371,7 @@ impl Document {
     /// literal bullet and "1. " prefixes is converted to real lists.
     pub fn from_json(s: &str) -> serde_json::Result<Self> {
         let mut doc: Self = serde_json::from_str(s)?;
+        components::migrate_slots(&mut doc);
         doc.migrate_text();
         doc.normalize_motion();
         Ok(doc)

@@ -1914,6 +1914,38 @@ pub fn slot_frames(doc: &Document, owner: NodeId, name: &str) -> Vec<NodeId> {
     out
 }
 
+/// Migrate without syncing, which would replace customized instance children.
+pub(crate) fn migrate_slots(doc: &mut Document) {
+    let mut copies = Vec::new();
+    let slots: Vec<_> = doc.nodes.values_mut().filter_map(|n| n.component.imported_slot.take().map(|settings| (n.id, settings))).collect();
+    for (id, settings) in slots {
+        let Some(frame) = doc.get(id) else { continue };
+        if let Some(source) = frame.component.source {
+            copies.push((id, source));
+            continue;
+        }
+        let base = frame.name.clone();
+        let Some(main) = enclosing_component(doc, id) else { continue };
+        let owner = props_owner(doc, main);
+        let Some(node) = doc.get_mut(owner) else { continue };
+        let name = unique_prop_name(&node.component.props, &base);
+        node.component.props.push(ComponentPropDef { name: name.clone(), kind: PropKind::Slot(settings), default: PropValue::Bool(true) });
+        doc.get_mut(id).unwrap().component.bindings.insert(OverrideField::SlotContent, name);
+    }
+    for (id, mut source) in copies {
+        let mut seen = BTreeSet::new();
+        while seen.insert(source) {
+            let Some(n) = doc.get(source) else { break };
+            if let Some(name) = n.component.bindings.get(&OverrideField::SlotContent).cloned() {
+                doc.get_mut(id).unwrap().component.bindings.insert(OverrideField::SlotContent, name);
+                break;
+            }
+            let Some(next) = n.component.source else { break };
+            source = next;
+        }
+    }
+}
+
 fn unique_prop_name(existing: &[ComponentPropDef], base: &str) -> String {
     let base = if base.trim().is_empty() { "Slot" } else { base.trim() };
     let mut name = base.to_string();

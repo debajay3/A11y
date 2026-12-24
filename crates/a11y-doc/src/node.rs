@@ -173,7 +173,10 @@ pub struct ComponentPropDef {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StoredLink")]
 pub struct ComponentLink {
+    #[serde(skip)]
+    pub(crate) imported_slot: Option<SlotSettings>,
     /// For a node inside an instance: the node of the main component it mirrors.
     /// Instance roots point at their component via `NodeKind::Instance::component`.
     pub source: Option<NodeId>,
@@ -203,6 +206,76 @@ pub struct ComponentLink {
     /// Component configuration "Simplify all instances": instances list no inner layers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub simplify_instances: bool,
+}
+
+// The local editor previously stored slot settings on each frame instead of
+// binding it to a property on the main component.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredSlot {
+    Flag(bool),
+    Settings {
+        min_children: u32,
+        max_children: Option<u32>,
+        stretch: bool,
+        // The old show_empty flag controlled a placeholder, not the default content.
+        preferred_only: bool,
+        preferred: Vec<NodeId>,
+    },
+}
+
+#[derive(Deserialize)]
+struct StoredLink {
+    source: Option<NodeId>,
+    overrides: BTreeSet<OverrideField>,
+    props: Vec<ComponentPropDef>,
+    values: BTreeMap<String, PropValue>,
+    bindings: BTreeMap<OverrideField, String>,
+    slot: Option<StoredSlot>,
+    #[serde(default)]
+    slot_overridden: bool,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    doc_link: String,
+    #[serde(default)]
+    exposed: Vec<NodeId>,
+    #[serde(default)]
+    simplify_instances: bool,
+}
+
+impl From<StoredLink> for ComponentLink {
+    fn from(link: StoredLink) -> Self {
+        let mut overrides = link.overrides;
+        let slot = matches!(link.slot, Some(StoredSlot::Flag(true) | StoredSlot::Settings { .. }));
+        if slot && link.slot_overridden {
+            overrides.insert(OverrideField::SlotContent);
+        }
+        let imported_slot = match link.slot {
+            Some(StoredSlot::Settings { min_children, max_children, stretch, preferred_only, preferred }) => Some(SlotSettings {
+                min_layers: Some(min_children),
+                max_layers: max_children,
+                fill_counter_axis: stretch,
+                preferred_only,
+                preferred,
+                ..Default::default()
+            }),
+            _ => None,
+        };
+        Self {
+            source: link.source,
+            overrides,
+            props: link.props,
+            values: link.values,
+            bindings: link.bindings,
+            slot,
+            imported_slot,
+            description: link.description,
+            doc_link: link.doc_link,
+            exposed: link.exposed,
+            simplify_instances: link.simplify_instances,
+        }
+    }
 }
 
 impl ComponentLink {

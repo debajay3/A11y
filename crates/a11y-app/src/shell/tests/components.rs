@@ -1332,3 +1332,39 @@ fn select_instances_walks_through_pages_and_works_from_the_panel_and_menu() {
     assert_eq!(crate::panels::context::is_disabled(s.app(), "Select all instances"), Some(false));
     let _ = first_page;
 }
+
+#[test]
+fn deleting_a_page_cannot_orphan_instances_on_other_pages() {
+    let mut s = Sim::new();
+    let source = s.shell.app.add_page().unwrap();
+    let main = s.shell.app.doc.alloc_id();
+    let frame = a11y_doc::Node::frame(main, a11y_doc::Rect::new(0.0, 0.0, 120.0, 40.0));
+    s.shell.app.doc.insert(source, frame).unwrap();
+    s.shell.app.select_only(main);
+    s.shell.app.create_component();
+    let destination = s.shell.app.add_page().unwrap();
+    let instance = s.shell.app.insert_instance(main, DV::ZERO).unwrap();
+    assert_eq!(s.app().main_of(instance), Some(main));
+    assert!(!a11y_doc::components_in_use(&s.app().doc, &[source]).is_empty());
+    let deleted = s.shell.app.delete_page(source);
+    assert!(s.app().doc.get(main).is_some(), "page deletion removed a main still used by a surviving instance");
+    assert!(!deleted);
+    assert_eq!(s.app().page, destination);
+    assert_eq!(s.app().main_of(instance), Some(main));
+    assert!(s.shell.app.delete_page(destination));
+    assert!(s.app().doc.get(instance).is_none());
+}
+
+#[test]
+fn blocked_cut_cannot_duplicate_a_used_main_on_paste() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    s.shell.app.select_only(main);
+    let count = |s: &Sim| s.app().doc.nodes.values().filter(|n| matches!(n.kind, NodeKind::Component(_))).count();
+    let before = count(&s);
+    let clip = s.shell.app.cut_selection();
+    assert!(s.app().doc.get(main).is_some());
+    s.shell.app.selection.clear();
+    s.shell.app.paste(clip.as_deref());
+    assert_eq!(count(&s), before, "blocked cut incorrectly pastes a second independent main");
+}
