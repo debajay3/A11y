@@ -141,7 +141,9 @@ jobs:
 
       - name: Check the stamped version
         if: github.ref_type == 'tag'
-        run: test "$(target/$(rustc -vV | sed -n 's/^host: //p')/release/a11y --version)" = "A11y ${A11Y_VERSION}"
+        run: |
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          test "$(target/$host/release/a11y --version)" = "A11y ${A11Y_VERSION}"
 
       - name: Package a11y.app (.dmg and .tar.gz)
         run: scripts/package-macos.sh "${{ steps.version.outputs.version }}"
