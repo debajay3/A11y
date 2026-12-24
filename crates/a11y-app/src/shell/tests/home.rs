@@ -465,7 +465,8 @@ fn tabs_save_edits_restore_the_view_and_keep_cross_document_clipboard() {
     second_doc.add_page("Page 1");
     let second = library.create_file(&first.project, None, "Second", &second_doc).unwrap();
     s.shell.app.open_library_file(&first.id);
-    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    // Instances keep their names locked (component safeguards), so edit a plain layer.
+    let layer = s.app().doc.get(s.app().page).unwrap().children.iter().copied().find(|c| s.app().can_rename(*c)).unwrap();
     s.shell.app.rename(layer, "Retained edit");
     s.shell.app.select_only(layer);
     s.shell.app.copy_selection().unwrap();
@@ -488,7 +489,8 @@ fn tab_switch_does_not_leave_a_document_when_saving_fails() {
     second_doc.add_page("Page 1");
     let second = library.create_file(&first.project, None, "Second", &second_doc).unwrap();
     s.shell.app.open_library_file(&first.id);
-    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    // Instances keep their names locked (component safeguards), so edit a plain layer.
+    let layer = s.app().doc.get(s.app().page).unwrap().children.iter().copied().find(|c| s.app().can_rename(*c)).unwrap();
     s.shell.app.rename(layer, "Unsaved edit");
     let path = library.root().join("projects").join(&first.project).join("files").join(format!("{}.desigma", first.id));
     std::fs::remove_file(&path).unwrap();
@@ -523,7 +525,7 @@ fn local_testing_edits_survive_reopening_without_a_server() {
     let id = file_id(&s, "Welcome");
     s.shell.app.open_library_file(&id);
     s.frame(vec![]);
-    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    let layer = s.app().doc.get(s.app().page).unwrap().children.iter().copied().find(|c| s.app().can_rename(*c)).unwrap();
     s.shell.app.rename(layer, "Saved without login");
     s.shell.app.go_home();
     s.frame(vec![]);
@@ -855,7 +857,7 @@ fn split_edits_share_undo_and_autosave_across_panes() {
     open(&mut s, "Welcome");
     let id = s.app().lib_file.as_ref().unwrap().id.clone();
     tab_menu(&mut s, &id, "tab-split");
-    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    let layer = s.app().doc.get(s.app().page).unwrap().children.iter().copied().find(|c| s.app().can_rename(*c)).unwrap();
     let original = s.app().doc.get(layer).unwrap().name.clone();
     s.shell.app.rename(layer, "Split edit");
     let right = s.rect_of("split-right");
@@ -1066,7 +1068,7 @@ fn new_file_is_a_switchable_tab_and_keeps_background_edits_and_undo() {
     let (mut s, _dir) = home_sim();
     open(&mut s, "Welcome");
     let id = s.app().lib_file.as_ref().unwrap().id.clone();
-    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    let layer = s.app().doc.get(s.app().page).unwrap().children.iter().copied().find(|c| s.app().can_rename(*c)).unwrap();
     let original = s.app().doc.get(layer).unwrap().name.clone();
     s.shell.app.rename(layer, "Edited before New file");
     click_rect(&mut s, "tab-new-picker");
@@ -1119,7 +1121,7 @@ fn file_commands_duplicate_latest_edits_into_an_independent_file() {
     let library = lib(&s);
     let first = library.all_files()[0].clone();
     s.shell.app.open_library_file(&first.id);
-    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    let layer = s.app().doc.get(s.app().page).unwrap().children.iter().copied().find(|c| s.app().can_rename(*c)).unwrap();
     s.shell.app.rename(layer, "Latest edit");
     let ctx = s.ctx.clone();
     crate::panels::menus::run(&mut s.shell.app, &ctx, crate::panels::menus::Action::DuplicateFile);
@@ -1169,7 +1171,7 @@ fn file_commands_move_to_folder_preserves_id_and_future_saves() {
     let moved = library.file(&first.id).unwrap();
     assert_eq!(moved.project, project.id);
     assert_eq!(moved.folder.as_deref(), Some(folder.id.as_str()));
-    let layer = s.app().doc.get(s.app().page).unwrap().children[0];
+    let layer = s.app().doc.get(s.app().page).unwrap().children.iter().copied().find(|c| s.app().can_rename(*c)).unwrap();
     s.shell.app.rename(layer, "After move");
     s.shell.app.save_library_file().unwrap();
     assert_eq!(library.load_file(&first.id).unwrap().get(layer).unwrap().name, "After move");

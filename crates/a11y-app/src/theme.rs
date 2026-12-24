@@ -50,6 +50,12 @@ pub const TEXT_TERTIARY: Color32 = rgba(0xFFFFFF, 0x66);
 pub const TEXT_DISABLED: Color32 = rgba(0xFFFFFF, 0x66);
 pub const TEXT_BRAND: Color32 = rgb(0x7CC4F8);
 pub const TEXT_COMPONENT: Color32 = rgb(0xD1A8FF);
+/// Component set outline (Figma #9747FF, dashed).
+pub const CANVAS_COMPONENT_SET_BORDER: Color32 = rgb(0x9747FF);
+/// Satisfied check (slot limits).
+pub const TEXT_SUCCESS: Color32 = rgb(0x14AE5C);
+/// Warning (slot limits, delete protection).
+pub const TEXT_WARNING: Color32 = rgb(0xF7D15F);
 pub const ICON: Color32 = rgb(0xFFFFFF);
 pub const ICON_SECONDARY: Color32 = rgba(0xFFFFFF, 0xB2);
 pub const ICON_TERTIARY: Color32 = rgba(0xFFFFFF, 0x66);
@@ -245,6 +251,8 @@ pub const RIGHT_SELECTION_HEADER_Y: f32 = 93.0;
 pub const RIGHT_NAME_FIELD_X: f32 = 9.0;
 pub const RIGHT_NAME_FIELD_W: f32 = 136.0;
 pub const RIGHT_NAME_ACTION_X: [f32; 3] = [153.0, 181.0, 209.0];
+/// Chevron half of the header's split "Create component" button.
+pub const SPLIT_CHEVRON_W: f32 = 16.0;
 pub const SECTION_TITLE_HEIGHT: f32 = 40.0;
 pub const SECTION_CONTENT_X: f32 = 17.0;
 pub const SECTION_CONTENT_W: f32 = 184.0;
@@ -403,6 +411,8 @@ pub const CANVAS_HANDLE_HIT: f32 = 6.0;
 pub const CANVAS_BADGE_OFFSET: f32 = 4.0;
 pub const CANVAS_BADGE_PAD_X: f32 = 4.0;
 pub const CANVAS_BADGE_HEIGHT: f32 = 16.0;
+/// The "+" button under a selected component set that adds a variant.
+pub const ADD_VARIANT_BUTTON: f32 = 20.0;
 pub const CANVAS_BADGE_RADIUS: u8 = 2;
 pub const CANVAS_LABEL_GAP: f32 = 4.0;
 pub const CANVAS_LABEL_MAX_ZOOM_HIDE: f32 = 0.05;

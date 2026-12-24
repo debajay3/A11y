@@ -15,6 +15,8 @@ use egui::{Align2, Context, Id, Key, Modifiers, Pos2, Rect, Sense, Vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    /// Select every instance of the selected main component or set.
+    SelectInstances,
     New,
     RenameFile,
     DuplicateFile,
@@ -42,6 +44,7 @@ pub enum Action {
     /// Opens the Find and replace panel.
     Find,
     Delete,
+    RenameLayer,
     Duplicate,
     Group,
     Ungroup,
@@ -69,9 +72,19 @@ pub enum Action {
     Paste,
     PasteHere,
     ToggleCommentPins,
+    CursorChat,
+    BrowseAssets,
     CopyFormat(super::export::CopyKind),
     MoveToPage(a11y_doc::NodeId),
     ShowHide,
+    ToggleSlot,
+    AddVariant,
+    WrapInSlot,
+    ClearSlot,
+    ResetSlot,
+    CreateMultipleComponents,
+    CreateComponentSet,
+    QuickInsert,
     LockUnlock,
     Flip(bool),
     UseAsMask,
@@ -242,6 +255,7 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
         Action::SelectSame(c) => app.select_matching(c),
         Action::Find => app.open_find(),
         Action::Delete => app.delete_selection(),
+        Action::RenameLayer => super::layers::begin_rename(app),
         Action::Duplicate => app.duplicate_selection(),
         Action::Group => app.group_selection(false),
         Action::Ungroup => app.ungroup_selection(),
@@ -259,12 +273,13 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
         Action::SendToBack => app.reorder(false, true),
         Action::ToggleEditorUi => app.ui.hide_editor_ui = !app.ui.hide_editor_ui,
         Action::ToggleSidebar => app.ui.left_collapsed = !app.ui.left_collapsed,
-        Action::CreateComponent => app.create_component(),
+        Action::CreateComponent => app.create_single_component(),
         Action::Detach => app.detach_selection(),
         Action::CombineVariants => app.combine_selection_as_variants(),
         Action::GoToMain => {
             if let Some(i) = app.selected_instances().first().copied() {
-                app.go_to_main(i);
+                app.selection = vec![i];
+                app.go_to_main_with_return();
             }
         }
         Action::ResetInstance => app.reset_selection(),
@@ -277,6 +292,16 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
             if let Some(s) = app.copy_selection() {
                 ctx.copy_text(s);
             }
+        }
+        Action::CursorChat => {
+            app.ui.chat_input = Some(String::new());
+            app.ui.chat_message = None;
+        }
+        Action::BrowseAssets => {
+            app.ui.hide_editor_ui = false;
+            app.ui.left_collapsed = false;
+            app.ui.rail = Some(crate::app::RailItem::Assets);
+            app.close_find();
         }
         Action::ToggleCommentPins => {
             app.comments.pins_hidden = !app.comments.pins_hidden;
@@ -298,10 +323,39 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
                 app.selection.retain(|id| app.doc.page_of(*id) == Some(app.page));
             }
         }
-        Action::ShowHide | Action::LockUnlock | Action::UseAsMask => {
+        Action::ToggleSlot => app.toggle_slot(),
+        Action::AddVariant => app.add_variant_to_selection(),
+        Action::SelectInstances => {
+            if let Some(id) = app.selection.first().copied() {
+                app.select_instances_of(id);
+            }
+        }
+        Action::WrapInSlot => app.wrap_in_new_slot(),
+        Action::ClearSlot => {
+            if let Some(s) = app.selected_slot() {
+                app.clear_slot(s);
+            }
+        }
+        Action::ResetSlot => {
+            if let Some(s) = app.selected_slot() {
+                app.reset_slot(s);
+            }
+        }
+        Action::CreateMultipleComponents => app.create_component(),
+        Action::CreateComponentSet => app.combine_selection_as_variants(),
+        Action::QuickInsert => app.ui.quick_insert = Some(String::new()),
+        Action::ShowHide => {
             let ids = app.selection.clone();
+            app.toggle_visible_many(&ids);
+        }
+        Action::LockUnlock | Action::UseAsMask => {
+            let ids: Vec<_> = app
+                .selection
+                .iter()
+                .copied()
+                .filter(|id| app.doc.get(*id).is_some_and(|n| !crate::ops::is_protected_layer(&app.doc, n) && (!n.locked || matches!(a, Action::LockUnlock))))
+                .collect();
             app.edit_nodes(&ids, |node| match a {
-                Action::ShowHide => node.visible = !node.visible,
                 Action::LockUnlock => node.locked = !node.locked,
                 Action::UseAsMask => node.is_mask = !node.is_mask,
                 _ => {}
@@ -578,6 +632,9 @@ fn main_nodes(app: &App) -> Vec<Node> {
         leaf("Add auto layout", "Shift+A", Action::AutoLayout).off(!has_sel).sep(),
         leaf("Create component", "Ctrl+Alt+K", Action::CreateComponent).off(!has_sel),
         leaf("Combine as variants", "Ctrl+Shift+K", Action::CombineVariants).off(!multi),
+        leaf("Create multiple components", "", Action::CreateMultipleComponents).off(app.top_selection().len() < 2),
+        leaf("Create component set", "", Action::CreateComponentSet).off(!has_sel),
+        leaf("Quick insert component", "Shift+I", Action::QuickInsert),
         leaf("Detach instance", "Ctrl+Alt+B", Action::Detach).off(!has_inst),
         leaf("Go to main component", "", Action::GoToMain).off(!has_inst),
         leaf("Reset instance changes", "", Action::ResetInstance).off(!has_inst).sep(),

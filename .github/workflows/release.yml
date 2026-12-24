@@ -107,11 +107,10 @@ jobs:
           if-no-files-found: error
 
   # One job builds both Apple architectures and packages a universal a11y.app
-  # (.dmg for people, .tar.gz for scripts). macos-13 runners are retired, so the
-  # Intel half is cross-compiled on the arm64 runner.
+  # (.dmg for people, .tar.gz for scripts). Check the version on the native host.
   macos:
     name: Build macOS universal app
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -142,7 +141,9 @@ jobs:
 
       - name: Check the stamped version
         if: github.ref_type == 'tag'
-        run: test "$(target/aarch64-apple-darwin/release/a11y --version)" = "A11y ${A11Y_VERSION}"
+        run: |
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          test "$(target/$host/release/a11y --version)" = "A11y ${A11Y_VERSION}"
 
       - name: Package a11y.app (.dmg and .tar.gz)
         run: scripts/package-macos.sh "${{ steps.version.outputs.version }}"

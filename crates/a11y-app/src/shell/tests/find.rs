@@ -202,7 +202,8 @@ fn double_clicking_a_layer_row_focuses_that_layer() {
 
     for &id in &layers {
         let row = s.rect_of(&format!("layer-row-{}", id.0));
-        let click = Pos2::new(row.left() + 84.0, row.center().y);
+        // Off the name (double-clicking a name renames it, as in Figma).
+        let click = Pos2::new(row.left() + 10.0, row.center().y);
         let previous_view = s.app().view;
         s.click(click);
         assert_eq!(s.app().selection, [id]);

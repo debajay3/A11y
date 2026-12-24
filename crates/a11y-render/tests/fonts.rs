@@ -36,15 +36,17 @@ fn inter_resolves_to_the_bundled_face() {
 }
 
 #[test]
-fn sf_pro_text_renders_through_inter() {
-    let r = resolve_font("SF Pro Text", 400, false).unwrap();
-    assert_eq!((r.family.as_str(), r.bundled), ("Inter", true));
-    for fam in ["SF Pro Display", "-apple-system", "system-ui"] {
-        assert_eq!(resolve_font(fam, 600, false).unwrap().family, "Inter", "{fam}");
+fn sf_pro_uses_installed_faces_or_bundled_inter() {
+    for fam in ["SF Pro Text", "SF Pro Display", "-apple-system", "system-ui"] {
+        let resolved = resolve_font(fam, 500, false).unwrap();
+        if resolved.family == fam {
+            assert!(!resolved.bundled);
+            assert!(ink(&render_text(fam, 500, false)) > 0);
+        } else {
+            assert_eq!((resolved.family.as_str(), resolved.bundled), ("Inter", true), "{fam}");
+            assert_eq!(render_text(fam, 500, false).data(), render_text("Inter", 500, false).data(), "{fam}");
+        }
     }
-    let a = render_text("SF Pro Text", 500, false);
-    let b = render_text("Inter", 500, false);
-    assert_eq!(a.data(), b.data(), "SF Pro Text must be drawn with Inter");
 }
 
 #[test]
