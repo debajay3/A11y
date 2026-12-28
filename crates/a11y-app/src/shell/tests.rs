@@ -226,6 +226,23 @@ fn text_tool_types_and_commits() {
 }
 
 #[test]
+fn clicking_outside_typed_text_deselects_like_figma() {
+    let mut s = Sim::new();
+    let before = s.count();
+    s.key(Key::T);
+    let p = s.screen(300.0, 820.0);
+    s.click(p);
+    s.type_text("Hi");
+    // a click on empty canvas ends the text and the Text tool: nothing new, nothing selected
+    let away = s.app().canvas_rect.right_bottom() - Vec2::new(45., 95.);
+    s.click(away);
+    assert!(s.app().canvas.text.is_none());
+    assert_eq!(s.count(), before + 1, "no second text box");
+    assert!(s.app().selection.is_empty(), "selection cleared");
+    assert_eq!(s.app().tool, crate::canvas::tools::Tool::Move);
+}
+
+#[test]
 fn empty_text_is_discarded() {
     let mut s = Sim::new();
     let before = s.count();

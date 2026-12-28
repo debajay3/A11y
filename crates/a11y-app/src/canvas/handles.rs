@@ -85,6 +85,40 @@ pub fn hit_handle(corners: &[Vec2; 4], p: Vec2, hit_radius: f32, rotate_zone: f3
     None
 }
 
+/// Figma: the whole edge of a selection resizes, not only its middle handle. Returns the
+/// side whose edge `p` is on (checked after [`hit_handle`]).
+pub fn hit_edge(corners: &[Vec2; 4], p: Vec2, hit_radius: f32) -> Option<Handle> {
+    [Handle::T, Handle::R, Handle::B, Handle::L]
+        .into_iter()
+        .enumerate()
+        .find(|(i, _)| dist_to_segment(p, corners[*i], corners[(*i + 1) % 4]) <= hit_radius * EDGE_HIT_SHARE)
+        .map(|(_, h)| h)
+}
+
+/// Share of the handle hit radius that counts as "on the edge" for edge resizing.
+pub const EDGE_HIT_SHARE: f32 = 0.67;
+
+fn dist_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = v2(b.x - a.x, b.y - a.y);
+    let len2 = ab.x * ab.x + ab.y * ab.y;
+    if len2 <= f32::EPSILON {
+        return dist(p, a);
+    }
+    let t = (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2).clamp(0.0, 1.0);
+    dist(p, v2(a.x + ab.x * t, a.y + ab.y * t))
+}
+
+/// Screen angle (radians, 0 = pointing right, y down) a resize or rotate cursor should
+/// point for this hit, given the selection's screen corners. Follows the box's rotation.
+pub fn cursor_angle(corners: &[Vec2; 4], hit: HandleHit) -> f32 {
+    let c = v2((corners[0].x + corners[2].x) / 2.0, (corners[0].y + corners[2].y) / 2.0);
+    let target = match hit {
+        HandleHit::Resize(h) => handle_pos(corners, h),
+        HandleHit::Rotate(i) => corners[i],
+    };
+    (target.y - c.y).atan2(target.x - c.x)
+}
+
 /// Point-in-convex-quad test (corners in order).
 pub fn inside_quad(c: &[Vec2; 4], p: Vec2) -> bool {
     let mut sign = 0.0f32;
@@ -225,6 +259,21 @@ mod tests {
         assert_eq!(hit_handle(&c, v2(110.0, 110.0), 6.0, 20.0, true), Some(HandleHit::Rotate(2)));
         assert_eq!(hit_handle(&c, v2(50.0, 50.0), 6.0, 20.0, true), None);
         assert_eq!(hit_handle(&c, v2(50.0, 2.0), 6.0, 20.0, false), None);
+    }
+
+    #[test]
+    fn edges_resize_and_cursor_follows_rotation() {
+        let c = [v2(0.0, 0.0), v2(100.0, 0.0), v2(100.0, 100.0), v2(0.0, 100.0)];
+        // Anywhere along an edge resizes (not only the middle handle).
+        assert_eq!(hit_edge(&c, v2(25.0, 1.0), 6.0), Some(Handle::T));
+        assert_eq!(hit_edge(&c, v2(99.0, 80.0), 6.0), Some(Handle::R));
+        assert_eq!(hit_edge(&c, v2(25.0, 99.0), 6.0), Some(Handle::B));
+        assert_eq!(hit_edge(&c, v2(1.0, 30.0), 6.0), Some(Handle::L));
+        assert_eq!(hit_edge(&c, v2(25.0, 10.0), 6.0), None, "inside, away from the edge");
+        // Right edge points right; a box turned 90° turns its cursor with it.
+        assert!(cursor_angle(&c, HandleHit::Resize(Handle::R)).abs() < 1e-4);
+        let r = [v2(100.0, 0.0), v2(100.0, 100.0), v2(0.0, 100.0), v2(0.0, 0.0)];
+        assert!((cursor_angle(&r, HandleHit::Resize(Handle::R)) - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
     }
 
     #[test]

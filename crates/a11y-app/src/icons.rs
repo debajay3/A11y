@@ -185,6 +185,26 @@ pub enum Icon {
     PaddingSides,
     /// Absolute position (ignore auto layout).
     Pin,
+    /// Fixed width / height.
+    SizeFixed,
+    /// Hug contents.
+    SizeHug,
+    /// Fill container.
+    SizeFill,
+    /// Min width / height.
+    SizeMin,
+    /// Max width / height.
+    SizeMax,
+    /// Gap between stacked items.
+    GapV,
+    /// Gap between items in a row.
+    GapH,
+    /// Horizontal padding.
+    PadH,
+    /// Vertical padding.
+    PadV,
+    /// Advanced auto layout settings.
+    AlSettings,
 }
 
 impl Icon {
@@ -334,6 +354,16 @@ impl Icon {
         Icon::Proportions,
         Icon::PaddingSides,
         Icon::Pin,
+        Icon::SizeFixed,
+        Icon::SizeHug,
+        Icon::SizeFill,
+        Icon::SizeMin,
+        Icon::SizeMax,
+        Icon::GapV,
+        Icon::GapH,
+        Icon::PadH,
+        Icon::PadV,
+        Icon::AlSettings,
     ];
 
     /// Name of the vendored Lucide icon that stands in for this one (None for the logo).
@@ -412,9 +442,9 @@ impl Icon {
             Icon::Radius => "square-dashed",
             Icon::Opacity => "droplet",
             Icon::Mask => "venetian-mask",
-            Icon::DirHorizontal => "columns-3",
-            Icon::DirVertical => "rows-3",
-            Icon::Wrap => "layout-grid",
+            Icon::DirHorizontal => "a11y-flow-horizontal",
+            Icon::DirVertical => "a11y-flow-vertical",
+            Icon::Wrap => "a11y-flow-grid",
             Icon::Spacing => "unfold-horizontal",
             Icon::PaddingH => "move-horizontal",
             Icon::PaddingV => "move-vertical",
@@ -462,7 +492,7 @@ impl Icon {
             Icon::Crosshair => "crosshair",
             Icon::Link => "link",
             Icon::Unlink => "unlink",
-            Icon::FlowFree => "layout-dashboard",
+            Icon::FlowFree => "a11y-flow-free",
             Icon::ResizeToFit => "shrink",
             Icon::Corners => "scan",
             Icon::More => "ellipsis",
@@ -476,12 +506,22 @@ impl Icon {
             Icon::Info => "info",
             Icon::ChevronUp => "chevron-up",
             Icon::AutoLayout => "layout-panel-left",
-            Icon::WrapToggle => "corner-down-left",
+            Icon::WrapToggle => "a11y-wrap",
             Icon::MultiEdit => "square-mouse-pointer",
             Icon::FrameSel => "square-plus",
             Icon::Proportions => "proportions",
-            Icon::PaddingSides => "square-square",
+            Icon::PaddingSides => "a11y-pad-sides",
             Icon::Pin => "pin",
+            Icon::SizeFixed => "a11y-size-fixed",
+            Icon::SizeHug => "a11y-size-hug",
+            Icon::SizeFill => "a11y-size-fill",
+            Icon::SizeMin => "a11y-size-min",
+            Icon::SizeMax => "a11y-size-max",
+            Icon::GapV => "a11y-gap-v",
+            Icon::GapH => "a11y-gap-h",
+            Icon::PadH => "a11y-pad-h",
+            Icon::PadV => "a11y-pad-v",
+            Icon::AlSettings => "a11y-al-settings",
         })
     }
 }
@@ -496,6 +536,22 @@ macro_rules! lucide {
 }
 
 lucide!(
+    "a11y-flow-free",
+    "a11y-flow-vertical",
+    "a11y-flow-horizontal",
+    "a11y-flow-grid",
+    "a11y-wrap",
+    "a11y-pad-sides",
+    "a11y-size-fixed",
+    "a11y-size-hug",
+    "a11y-size-fill",
+    "a11y-size-min",
+    "a11y-size-max",
+    "a11y-gap-v",
+    "a11y-gap-h",
+    "a11y-pad-h",
+    "a11y-pad-v",
+    "a11y-al-settings",
     "audio-waveform",
     "repeat",
     "chevron-left",
@@ -562,9 +618,6 @@ lucide!(
     "square-dashed",
     "droplet",
     "venetian-mask",
-    "columns-3",
-    "rows-3",
-    "layout-dashboard",
     "shrink",
     "scan",
     "ellipsis",
@@ -578,11 +631,9 @@ lucide!(
     "info",
     "chevron-up",
     "layout-panel-left",
-    "corner-down-left",
     "square-mouse-pointer",
     "square-plus",
     "proportions",
-    "square-square",
     "pin",
     "unfold-horizontal",
     "move-horizontal",
@@ -744,7 +795,7 @@ mod tests {
         for i in Icon::ALL {
             assert!(seen.insert(*i), "{i:?} listed twice");
         }
-        assert_eq!(seen.len(), 143);
+        assert_eq!(seen.len(), 153);
     }
 
     #[test]

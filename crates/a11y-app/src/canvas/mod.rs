@@ -3,6 +3,7 @@
 
 pub mod builder;
 pub mod create;
+pub mod cursors;
 pub mod draw;
 mod frame_rename;
 pub mod gpu;
@@ -146,6 +147,8 @@ pub struct CanvasState {
     pub builder: Option<builder::Builder>,
     pub pointer_page: Option<DV>,
     pub cursor: Option<egui::CursorIcon>,
+    /// Figma-style cursor drawn by the canvas (resize/rotate arrows at any angle).
+    pub custom_cursor: Option<cursors::Custom>,
     pub last_render_ms: f32,
 }
 
@@ -335,6 +338,9 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: ERect) {
     if resp.hovered() || !matches!(app.canvas.inter, Interaction::None) {
         if let Some(c) = app.canvas.cursor {
             ui.ctx().set_cursor_icon(c);
+        }
+        if let Some(c) = app.canvas.custom_cursor {
+            cursors::paint(ui, c);
         }
     }
     if proto::active(app) && (app.proto.hot.is_some() || app.proto.connect.is_some()) {

@@ -170,10 +170,15 @@ pub(crate) fn row_end(pane: &mut Pane) {
 }
 
 pub(crate) fn segmented(ui: &mut Ui, pane: &Pane, x: f32, key: &str, items: &[Icon], selected: Option<usize>) -> Option<usize> {
+    segmented_w(ui, pane, x, theme::SEGMENT_W, key, items, selected)
+}
+
+/// [`segmented`] with segments `seg_w` wide (Figma's Flow control spans both columns).
+pub(crate) fn segmented_w(ui: &mut Ui, pane: &Pane, x: f32, seg_w: f32, key: &str, items: &[Icon], selected: Option<usize>) -> Option<usize> {
     let mut out = None;
     let n = items.len();
     for (i, icon) in items.iter().enumerate() {
-        let r = pane.rect(x + i as f32 * theme::SEGMENT_W, 0.0, theme::SEGMENT_W, theme::FIELD_HEIGHT);
+        let r = pane.rect(x + i as f32 * seg_w, 0.0, seg_w, theme::FIELD_HEIGHT);
         let radius = match (i == 0, i + 1 == n) {
             (true, true) => theme::cr(theme::RADIUS_MEDIUM),
             (true, false) => theme::cr_each(theme::RADIUS_MEDIUM, 0, 0, theme::RADIUS_MEDIUM),
@@ -1200,10 +1205,12 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
                 Some(_) => 2,
             };
             let flows = [Icon::FlowFree, Icon::DirVertical, Icon::DirHorizontal, Icon::Wrap];
+            // Figma: the four Flow choices fill the width of both field columns.
+            let seg_w = theme::SECTION_CONTENT_W / 4.0;
             for (i, tip) in ["flow:free", "flow:vertical", "flow:horizontal", "flow:grid"].iter().enumerate() {
-                widgets::record(ui, tip, pane.rect(theme::SECTION_CONTENT_X + i as f32 * theme::SEGMENT_W, 0.0, theme::SEGMENT_W, theme::FIELD_HEIGHT));
+                widgets::record(ui, tip, pane.rect(theme::SECTION_CONTENT_X + i as f32 * seg_w, 0.0, seg_w, theme::FIELD_HEIGHT));
             }
-            if let Some(i) = segmented(ui, pane, theme::SECTION_CONTENT_X, "flow", &flows, Some(cur)) {
+            if let Some(i) = segmented_w(ui, pane, theme::SECTION_CONTENT_X, seg_w, "flow", &flows, Some(cur)) {
                 if i != cur {
                     app.set_flow(i);
                 }
@@ -1689,11 +1696,11 @@ fn resize_keeping_ratio(app: &mut App, sel: &[NodeId], w: Option<f32>, h: Option
     resize_selection(app, sel, w, h);
 }
 
-/// Auto layout "Resizing": W and H fields, each with its Fixed / Hug / Fill choice inside.
+/// Auto layout "Resizing": W and H fields, each with its Fixed / Hug / Fill choice inside
+/// (Figma: "W 1200  Fill"; clicking the mode, or the chevron when fixed, opens the menu).
 fn al_resizing_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], n0: &Node) {
+    use crate::widgets::menu::{popup_menu, MenuItem, MenuResult};
     sublabel(ui, pane, "Resizing");
-    let opts = ["Fixed width", "Hug contents", "Fill container"];
-    let short = ["", "Hug", "Fill"];
     let order = [Sizing::Fixed, Sizing::Hug, Sizing::Fill];
     let can_hug = n0.kind.frame_props().and_then(|f| f.auto_layout).is_some() || matches!(n0.kind, NodeKind::Text(_));
     let parent_al = n0.parent.and_then(|p| app.doc.get(p)).and_then(|p| p.kind.frame_props()).is_some_and(|f| f.auto_layout.is_some());
@@ -1703,60 +1710,97 @@ fn al_resizing_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], n
         let full = pane.col(col, 0.0);
         let s = sizing_of(n0, horizontal);
         let si = order.iter().position(|x| *x == s).unwrap_or(0);
-        // The sizing mode reads after the number ("48 Hug"); the chevron opens the choices.
-        let tag_w = 18.0;
+        let (key, pre) = if horizontal { ("w", "W") } else { ("h", "H") };
+        let dim = if horizontal { "width" } else { "height" };
+        let mode = ["", "Hug", "Fill"][si];
+        let tag_w =
+            if si == 0 { 22.0 } else { ui.painter().layout_no_wrap(crate::i18n::tr(mode).to_string(), theme::font_body(), theme::TEXT).size().x + 12.0 };
         let num_r = Rect::from_min_max(full.min, Pos2::new(full.right() - tag_w, full.bottom()));
         let tag_r = Rect::from_min_max(Pos2::new(full.right() - tag_w, full.top()), full.max);
-        let (key, pre) = if horizontal { ("w", "W") } else { ("h", "H") };
         let v = common(app, sel, |n| if horizontal { n.size.x } else { n.size.y });
         ui.painter().rect_filled(full, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
-        let suffix = if si == 0 { String::new() } else { format!(" {}", short[si]) };
-        if let Some(x) = field::num_field(ui, num_r, key, Prefix::Text(pre), v, &suffix) {
+        if let Some(x) = field::num_field(ui, num_r, key, Prefix::Text(pre), v, "") {
             if horizontal {
                 w_new = Some(x);
             } else {
                 h_new = Some(x);
             }
         }
-        let mut items: Vec<String> = Vec::new();
-        let mut map: Vec<usize> = Vec::new();
-        for (i, o) in opts.iter().enumerate() {
-            if (i == 1 && !can_hug) || (i == 2 && !parent_al) {
-                continue;
+        // The mode ("Hug" / "Fill") or a chevron, as one button.
+        widgets::record(ui, &format!("resizing:{key}"), tag_r);
+        let id = ui.id().with(("rs-menu", key));
+        let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        let resp = ui.interact(tag_r, id, Sense::click()).on_hover_text(crate::i18n::tr("Resizing"));
+        {
+            let p = ui.painter();
+            if resp.hovered() || open {
+                p.rect_filled(tag_r.shrink(2.0), theme::cr(theme::RADIUS_SMALL), theme::BG_TERTIARY);
             }
-            items.push((*o).to_string());
-            map.push(i);
+            if si == 0 {
+                icons::paint(p, Icon::ChevronDown, tag_r.center(), 12.0, theme::ICON_SECONDARY);
+            } else {
+                p.text(tag_r.center(), Align2::CENTER_CENTER, crate::i18n::tr(mode), theme::font_body(), theme::TEXT);
+            }
         }
-        // Min / max (Figma: "Add min width…", "Add max width…", or remove them).
+        if resp.clicked() {
+            ui.data_mut(|d| d.insert_temp(id, !open));
+        }
+        if !open {
+            continue;
+        }
+        let size = if horizontal { n0.size.x } else { n0.size.y };
         let lc = n0.layout_child;
         let (mn, mx) = if horizontal { (lc.min_w, lc.max_w) } else { (lc.min_h, lc.max_h) };
-        let dim = if horizontal { "width" } else { "height" };
-        items.push(if mn.is_some() { format!("Remove min {dim}") } else { format!("Add min {dim}") });
+        let mut items = vec![MenuItem::new(format!("{} {dim} ({})", crate::i18n::tr("Fixed"), fmt_num(size))).icon(Icon::SizeFixed).checked(si == 0)];
+        let mut map = vec![0usize];
+        if can_hug {
+            items.push(MenuItem::new(crate::i18n::tr("Hug contents")).icon(Icon::SizeHug).checked(si == 1));
+            map.push(1);
+        }
+        if parent_al {
+            items.push(MenuItem::new(crate::i18n::tr("Fill container")).icon(Icon::SizeFill).checked(si == 2));
+            map.push(2);
+        }
+        if let Some(last) = items.last_mut() {
+            *last = last.clone().sep();
+        }
+        items.push(MenuItem::new(if mn.is_some() { format!("Remove min {dim}") } else { format!("Add min {dim}...") }).icon(Icon::SizeMin));
         map.push(10);
-        items.push(if mx.is_some() { format!("Remove max {dim}") } else { format!("Add max {dim}") });
+        items.push(MenuItem::new(if mx.is_some() { format!("Remove max {dim}") } else { format!("Add max {dim}...") }).icon(Icon::SizeMax));
         map.push(11);
-        widgets::record(ui, &format!("resizing:{key}"), tag_r);
-        if let Some(i) = crate::widgets::menu::dropdown_icon(ui, tag_r, ("rs", key), Icon::ChevronDown, &items) {
-            let size = if horizontal { n0.size.x } else { n0.size.y };
-            match map[i] {
-                10 => app.edit_nodes(sel, |n| {
-                    let v = if mn.is_some() { None } else { Some(size) };
-                    if horizontal {
-                        n.layout_child.min_w = v;
-                    } else {
-                        n.layout_child.min_h = v;
+        match popup_menu(ui.ctx(), id.with("popup"), full.left_bottom() + Vec2::new(0.0, 4.0), 220.0, &items, Some(tag_r)) {
+            MenuResult::Picked(i) => {
+                ui.data_mut(|d| d.insert_temp(id, false));
+                match map[i] {
+                    10 => {
+                        app.edit_nodes(sel, |n| {
+                            let v = if mn.is_some() { None } else { Some(size) };
+                            if horizontal {
+                                n.layout_child.min_w = v;
+                            } else {
+                                n.layout_child.min_h = v;
+                            }
+                        });
                     }
-                }),
-                11 => app.edit_nodes(sel, |n| {
-                    let v = if mx.is_some() { None } else { Some(size) };
-                    if horizontal {
-                        n.layout_child.max_w = v;
-                    } else {
-                        n.layout_child.max_h = v;
+                    11 => {
+                        app.edit_nodes(sel, |n| {
+                            let v = if mx.is_some() { None } else { Some(size) };
+                            if horizontal {
+                                n.layout_child.max_w = v;
+                            } else {
+                                n.layout_child.max_h = v;
+                            }
+                        });
                     }
-                }),
-                k => set_sizing(app, sel, horizontal, order[k]),
+                    k => {
+                        set_sizing(app, sel, horizontal, order[k]);
+                    }
+                }
             }
+            MenuResult::Closed => {
+                ui.data_mut(|d| d.insert_temp(id, false));
+            }
+            MenuResult::Open => {}
         }
     }
     resize_keeping_ratio(app, sel, w_new, h_new);
@@ -1912,13 +1956,16 @@ fn auto_layout_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], a
     let menu_r = Rect::from_min_max(Pos2::new(gap_col.right() - 24.0, gap_col.top()), gap_col.max);
     ui.painter().rect_filled(gap_col, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
     let auto = a.primary_align == LayoutAlign::SpaceBetween;
+    let gap_icon = if vertical { Icon::GapV } else { Icon::GapH };
+    // a hairline splits the number from its menu, as in Figma
+    ui.painter().line_segment([Pos2::new(menu_r.left(), gap_col.top()), Pos2::new(menu_r.left(), gap_col.bottom())], Stroke::new(1.0, theme::BG));
     if auto {
         let p = ui.painter();
-        icons::paint(p, Icon::Spacing, Pos2::new(gap_r.left() + 12.0, gap_r.center().y), 12.0, theme::TEXT_SECONDARY);
+        icons::paint(p, gap_icon, Pos2::new(gap_r.left() + 12.0, gap_r.center().y), 12.0, theme::TEXT_SECONDARY);
         p.text(Pos2::new(gap_r.left() + 26.0, gap_r.center().y), Align2::LEFT_CENTER, "Auto", theme::font_body(), theme::TEXT);
-    } else if let Some(v) = var_bind::numeric(app, ui, gap_r, sel, &["itemSpacing"], |ui| {
-        field::num_field(ui, gap_r, "al-gap", Prefix::Icon(Icon::Spacing), Some(a.item_spacing), "")
-    }) {
+    } else if let Some(v) =
+        var_bind::numeric(app, ui, gap_r, sel, &["itemSpacing"], |ui| field::num_field(ui, gap_r, "al-gap", Prefix::Icon(gap_icon), Some(a.item_spacing), ""))
+    {
         update_al(app, sel, |al| al.item_spacing = v);
     }
     widgets::record(ui, "al-gap-menu", menu_r);
@@ -1938,7 +1985,7 @@ fn auto_layout_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], a
     if a.wrap {
         let rg = gap_col.translate(Vec2::new(0.0, theme::FIELD_HEIGHT + 8.0));
         widgets::record(ui, "al-row-gap", rg);
-        if let Some(v) = field::num_field(ui, rg, "al-row-gap", Prefix::Icon(Icon::PaddingV), Some(a.counter_spacing), "") {
+        if let Some(v) = field::num_field(ui, rg, "al-row-gap", Prefix::Icon(Icon::GapV), Some(a.counter_spacing), "") {
             update_al(app, sel, |al| al.counter_spacing = v);
         }
     }
@@ -1951,7 +1998,7 @@ fn auto_layout_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], a
         crate::widgets::menu::MenuItem::new("Canvas stacking: last on top").checked(!a.reverse_z),
         crate::widgets::menu::MenuItem::new("Canvas stacking: first on top").checked(a.reverse_z),
     ];
-    if let Some(i) = crate::widgets::menu::menu_button(ui, adv, "al-advanced", Icon::StrokeSettings, &items) {
+    if let Some(i) = crate::widgets::menu::menu_button(ui, adv, "al-advanced", Icon::AlSettings, &items) {
         update_al(app, sel, |al| match i {
             0 => al.stroke_included = true,
             1 => al.stroke_included = false,
@@ -1985,7 +2032,7 @@ fn auto_layout_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], a
         let pv = a.padding[0].max(a.padding[2]);
         let ph_r = pane.col(0, 0.0);
         if let Some(v) = var_bind::numeric(app, ui, ph_r, sel, &["paddingLeft", "paddingRight"], |ui| {
-            field::num_field(ui, ph_r, "al-ph", Prefix::Icon(Icon::PaddingH), Some(ph), "")
+            field::num_field(ui, ph_r, "al-ph", Prefix::Icon(Icon::PadH), Some(ph), "")
         }) {
             update_al(app, sel, |al| {
                 al.padding[1] = v;
@@ -1994,7 +2041,7 @@ fn auto_layout_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], a
         }
         let pv_r = pane.col(1, 0.0);
         if let Some(v) = var_bind::numeric(app, ui, pv_r, sel, &["paddingTop", "paddingBottom"], |ui| {
-            field::num_field(ui, pv_r, "al-pv", Prefix::Icon(Icon::PaddingV), Some(pv), "")
+            field::num_field(ui, pv_r, "al-pv", Prefix::Icon(Icon::PadV), Some(pv), "")
         }) {
             update_al(app, sel, |al| {
                 al.padding[0] = v;
