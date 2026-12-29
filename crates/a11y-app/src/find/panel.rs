@@ -215,7 +215,22 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
     }
     let toggles_w = theme::FIND_TOGGLE_SIZE * 3.0 + 4.0;
     let text_rect = Rect::from_min_max(fr.min, Pos2::new(fr.right() - toggles_w, fr.bottom()));
-    input(ui, text_rect, sid, &mut app.find.query, "Find", focus);
+    if let Some(main) = app.find.instances_of {
+        // Locating instances: the field shows what is listed; typing a query goes back to search.
+        let name = app.doc.get(main).map(|n| n.name.clone()).unwrap_or_default();
+        let label = format!("{} {name}", crate::i18n::tr("Instances of"));
+        p.rect_filled(text_rect, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
+        icons::paint(&p, Icon::Instance, Pos2::new(text_rect.left() + 12.0, text_rect.center().y), 12.0, theme::TEXT_COMPONENT);
+        let shown = widgets::elide(&p, &label, &theme::font_body(), text_rect.width() - 28.0);
+        p.text(Pos2::new(text_rect.left() + 24.0, text_rect.center().y), Align2::LEFT_CENTER, shown, theme::font_body(), theme::TEXT);
+        let typed = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_))));
+        if ui.interact(text_rect, ui.id().with("find-instances-chip"), Sense::click()).clicked() || typed {
+            app.find.instances_of = None;
+            app.find.focus = true;
+        }
+    } else {
+        input(ui, text_rect, sid, &mut app.find.query, "Find", focus);
+    }
     widgets::record(ui, "find:search", fr);
     let ty = fr.center().y - theme::FIND_TOGGLE_SIZE / 2.0;
     let tx = |k: f32| Pos2::new(fr.right() - 2.0 - theme::FIND_TOGGLE_SIZE * (3.0 - k), ty);
@@ -262,7 +277,12 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
     // ---- status row: count, scope, previous / next
     let status = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(region.width(), theme::FIND_STATUS_H));
     let n = app.find.results.len();
-    let (msg, col) = match (&app.find.error, app.find.query.is_empty(), n) {
+    let locating = app.find.instances_of.is_some();
+    let (msg, col) = match (&app.find.error, app.find.query.is_empty() && !locating, n) {
+        (None, _, n) if locating => {
+            let at = app.find.current.map(|c| format!("{} of ", c + 1)).unwrap_or_default();
+            (format!("{at}{n} instance{}", if n == 1 { "" } else { "s" }), theme::TEXT_SECONDARY)
+        }
         (Some(e), _, _) => (e.clone(), theme::DANGER),
         (None, true, _) => ("Type to search".to_string(), theme::TEXT_TERTIARY),
         (None, false, 0) => ("No results".to_string(), theme::TEXT_SECONDARY),

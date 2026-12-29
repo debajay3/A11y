@@ -1291,14 +1291,13 @@ fn a_blocked_delete_offers_to_show_the_instances() {
     assert!(s.app().doc.get(main).is_some(), "the used main stays");
     let action = s.app().toast.as_ref().and_then(|t| t.action);
     assert_eq!(action, Some(crate::app::ToastAction::ShowInstances(main)));
-    // The toast button selects every instance (on its page) and zooms to them.
+    // The toast button lists the instances like search results and shows the first.
     s.frame(vec![]);
     s.click(s.rect_of("toast-action").center());
-    let mut sel = s.app().selection.clone();
-    sel.sort();
-    let mut want: Vec<NodeId> = uses.into_iter().filter(|i| s.app().doc.page_of(*i) == Some(s.app().page)).collect();
-    want.sort();
-    assert_eq!(sel, want);
+    assert_eq!(s.app().find.instances_of, Some(main));
+    assert_eq!(s.app().find.results.len(), uses.len());
+    assert_eq!(s.app().selection.len(), 1);
+    assert!(uses.contains(&s.app().selection[0]));
 }
 
 #[test]
@@ -1434,4 +1433,106 @@ fn auto_layout_fill_hug_fixed_follow_figma() {
     s.shell.app.run_tx(tx);
     assert_eq!(vsizing(&s), Sizing::Fixed);
     assert_eq!(hsizing(&s), Sizing::Hug, "the other axis keeps hugging");
+}
+
+#[test]
+fn switching_a_variant_reflows_its_auto_layout_parent() {
+    let mut s = Sim::new();
+    let (set, primary) = button_set(&mut s);
+    let other = *s.app().doc.get(set).unwrap().children.iter().find(|c| **c != primary).unwrap();
+    // the other variant is "Secondary" and wider
+    s.shell.app.set_variant_value_of(other, "Property 1", "Secondary");
+    let w0 = s.app().doc.get(primary).unwrap().size.x;
+    s.shell.app.doc.nodes.get_mut(&other).unwrap().size.x = w0 + 80.0;
+    let inst = s.by_name("Get started");
+    let parent = s.app().doc.get(inst).unwrap().parent.unwrap();
+    let sib = *s.app().doc.get(parent).unwrap().children.iter().find(|c| **c != inst).unwrap();
+    s.shell.app.selection = vec![inst, sib];
+    s.shell.app.toggle_auto_layout();
+    let row = s.app().doc.get(inst).unwrap().parent.unwrap();
+    if let Some(al) = s.shell.app.doc.nodes.get_mut(&row).unwrap().kind.frame_props_mut().and_then(|f| f.auto_layout.as_mut()) {
+        al.direction = a11y_doc::LayoutDirection::Horizontal;
+    }
+    s.shell.app.edit_nodes(&[row], |_| {});
+    // the row is itself a main component (a nav bar holding the button), as in the report
+    s.shell.app.selection = vec![row];
+    s.shell.app.create_single_component();
+    let defs = a11y_doc::prop_defs(&s.app().doc, primary);
+    let def = defs.iter().find(|d| matches!(d.kind, a11y_doc::PropKind::Variant { .. })).expect("variant property").clone();
+    let a11y_doc::PropKind::Variant { options } = &def.kind else { unreachable!() };
+    let other_name = s.app().doc.get(other).unwrap().name.clone();
+    let other_value = a11y_doc::parse_variant_name(&other_name).into_iter().find(|(k, _)| *k == def.name).map(|(_, v)| v).unwrap_or_else(|| options[1].clone());
+    s.shell.app.set_instance_prop(inst, &def.name, Some(a11y_doc::PropValue::Variant(other_value)));
+    let doc = &s.app().doc;
+    let n = doc.get(inst).unwrap();
+    assert!((n.size.x - (w0 + 80.0)).abs() < 0.5, "the instance took the wider variant's width: {}", n.size.x);
+    // siblings sit after it, not under it
+    let order = &doc.get(row).unwrap().children;
+    let (a, b) = (order[0], order[1]);
+    let (na, nb) = (doc.get(a).unwrap(), doc.get(b).unwrap());
+    assert!(nb.transform.tx >= na.transform.tx + na.size.x - 0.5, "{} + {} > {}", na.transform.tx, na.size.x, nb.transform.tx);
+}
+
+#[test]
+fn switching_a_nested_variant_inside_an_instance_reflows() {
+    let mut s = Sim::new();
+    let (set, primary) = button_set(&mut s);
+    let other = *s.app().doc.get(set).unwrap().children.iter().find(|c| **c != primary).unwrap();
+    s.shell.app.set_variant_value_of(other, "Property 1", "Secondary");
+    let w0 = s.app().doc.get(primary).unwrap().size.x;
+    s.shell.app.doc.nodes.get_mut(&other).unwrap().size.x = w0 + 80.0;
+    let inst = s.by_name("Get started");
+    let parent = s.app().doc.get(inst).unwrap().parent.unwrap();
+    let sib = *s.app().doc.get(parent).unwrap().children.iter().find(|c| **c != inst).unwrap();
+    s.shell.app.selection = vec![inst, sib];
+    s.shell.app.toggle_auto_layout();
+    let row = s.app().doc.get(inst).unwrap().parent.unwrap();
+    if let Some(al) = s.shell.app.doc.nodes.get_mut(&row).unwrap().kind.frame_props_mut().and_then(|f| f.auto_layout.as_mut()) {
+        al.direction = a11y_doc::LayoutDirection::Horizontal;
+    }
+    s.shell.app.edit_nodes(&[row], |_| {});
+    s.shell.app.selection = vec![row];
+    s.shell.app.create_single_component();
+    let nav = s.app().selection[0];
+    // an instance of the nav bar; switch the button inside it
+    let at = a11y_doc::Vec2::new(0.0, 2000.0);
+    let outer = s.shell.app.insert_instance(nav, at).unwrap();
+    let nested = *s
+        .app()
+        .doc
+        .get(outer)
+        .unwrap()
+        .children
+        .iter()
+        .find(|c| matches!(s.app().doc.get(**c).unwrap().kind, NodeKind::Instance { .. }))
+        .expect("nested button");
+    s.shell.app.set_instance_prop(nested, "Property 1", Some(a11y_doc::PropValue::Variant("Secondary".into())));
+    let doc = &s.app().doc;
+    let n = doc.get(nested).unwrap();
+    assert!((n.size.x - (w0 + 80.0)).abs() < 0.5, "nested instance took the wider variant: {}", n.size.x);
+    let order = &doc.get(outer).unwrap().children;
+    let (na, nb) = (doc.get(order[0]).unwrap(), doc.get(order[1]).unwrap());
+    assert!(nb.transform.tx >= na.transform.tx + na.size.x - 0.5, "{} + {} > {}", na.transform.tx, na.size.x, nb.transform.tx);
+    let outer_w = doc.get(outer).unwrap().size.x;
+    assert!(outer_w >= na.size.x + nb.size.x - 0.5, "the hugging outer instance grows: {outer_w}");
+}
+
+#[test]
+fn locating_instances_works_like_search_results() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    let n = s.app().instances_by_page(main).iter().map(|(_, l)| l.len()).sum::<usize>();
+    assert!(n >= 1);
+    s.shell.app.locate_instances(main);
+    assert!(s.app().find.open && s.app().find.instances_of == Some(main));
+    assert_eq!(s.app().find.results.len(), n);
+    assert_eq!(s.app().find.current, Some(0));
+    let first = s.app().find.results[0].node;
+    assert_eq!(s.app().selection, vec![first], "the first instance is selected and shown");
+    s.frame(vec![]);
+    // stepping wraps through the list like search results
+    s.shell.app.find_step(1);
+    assert_eq!(s.app().find.current, Some(if n > 1 { 1 } else { 0 }));
+    s.shell.app.close_find();
+    assert!(s.app().find.instances_of.is_none());
 }

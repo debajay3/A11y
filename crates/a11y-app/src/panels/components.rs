@@ -83,7 +83,7 @@ fn protection_row(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if resp.clicked() {
-        app.select_instances_of(id);
+        app.locate_instances(id);
     }
     pane.y += 22.0;
 }

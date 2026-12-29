@@ -749,7 +749,7 @@ impl Shell {
             if resp.clicked() {
                 self.app.toast = None;
                 match action {
-                    crate::app::ToastAction::ShowInstances(main) => self.app.select_instances_of(main),
+                    crate::app::ToastAction::ShowInstances(main) => self.app.locate_instances(main),
                 }
             }
         }

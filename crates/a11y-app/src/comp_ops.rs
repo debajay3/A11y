@@ -355,6 +355,9 @@ impl App {
         }
         if self.push_cmd(&mut tx, cmd) {
             self.refit_texts(&mut tx, inst);
+            // A new variant can have another size: the auto layout around it (also inside an
+            // outer instance) reflows, as in Figma.
+            layout::relayout_around(&mut self.doc, &mut tx.ed, inst);
             self.run_tx(tx);
         }
     }
@@ -368,6 +371,8 @@ impl App {
             return;
         }
         if self.push_cmd(&mut tx, cmd) {
+            self.refit_texts(&mut tx, inst);
+            layout::relayout_around(&mut self.doc, &mut tx.ed, inst);
             self.run_tx(tx);
         }
     }
@@ -385,6 +390,7 @@ impl App {
             let roots = self.selected_instances();
             for r in roots {
                 self.refit_texts(&mut tx, r);
+                layout::relayout_around(&mut self.doc, &mut tx.ed, r);
             }
             self.run_tx(tx);
         }
