@@ -558,31 +558,37 @@ pub fn create_component(doc: &mut Document, node: NodeId) -> Command {
         NodeKind::Group | NodeKind::Section | NodeKind::BooleanOp(_) if !matches!(n.kind, NodeKind::BooleanOp(_)) => {
             Command::Update { node: Box::new(Node { kind: NodeKind::Component(FrameProps::default()), ..n }) }
         }
+        // Combining variants detaches an instance into a standalone component.
         NodeKind::Instance { .. } => {
             let mut c = Ctx::new(doc);
             detach_into(&mut c, node, true);
             c.finish(doc)
         }
-        _ => {
-            let Some(parent) = n.parent else { return nothing() };
-            let index = doc.get(parent).and_then(|p| p.children.iter().position(|c| *c == node)).unwrap_or(0);
-            let wid = doc.alloc_id();
-            let mut w = Node::new(wid, NodeKind::Component(FrameProps::default()));
-            w.name = n.name.clone();
-            w.transform = n.transform;
-            w.size = n.size;
-            w.constraints = n.constraints;
-            w.layout_child = n.layout_child;
-            let mut inner = n;
-            inner.transform = Affine::IDENTITY;
-            inner.layout_child = LayoutChild::default();
-            Command::Batch(vec![
-                Command::Insert { parent, index, nodes: vec![w] },
-                Command::Reparent { id: node, parent: wid, index: 0 },
-                Command::Update { node: Box::new(inner) },
-            ])
-        }
+        _ => wrap_in_component(doc, node),
     }
+}
+
+/// Wraps `node` in a new main component of the same box (Figma's "Create component" on a
+/// shape, text or instance: an instance stays a nested instance inside it).
+pub fn wrap_in_component(doc: &mut Document, node: NodeId) -> Command {
+    let Some(n) = doc.get(node).cloned() else { return nothing() };
+    let Some(parent) = n.parent else { return nothing() };
+    let index = doc.get(parent).and_then(|p| p.children.iter().position(|c| *c == node)).unwrap_or(0);
+    let wid = doc.alloc_id();
+    let mut w = Node::new(wid, NodeKind::Component(FrameProps::default()));
+    w.name = n.name.clone();
+    w.transform = n.transform;
+    w.size = n.size;
+    w.constraints = n.constraints;
+    w.layout_child = n.layout_child;
+    let mut inner = n;
+    inner.transform = Affine::IDENTITY;
+    inner.layout_child = LayoutChild::default();
+    Command::Batch(vec![
+        Command::Insert { parent, index, nodes: vec![w] },
+        Command::Reparent { id: node, parent: wid, index: 0 },
+        Command::Update { node: Box::new(inner) },
+    ])
 }
 
 /// Instantiates `component` under `parent`, with its origin at `at` (parent

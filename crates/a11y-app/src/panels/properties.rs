@@ -1664,34 +1664,69 @@ fn sizing_of(n: &Node, horizontal: bool) -> Sizing {
     }
 }
 
-fn set_sizing(app: &mut App, sel: &[NodeId], horizontal: bool, s: Sizing) {
-    app.edit_nodes(sel, |n| {
-        if s != Sizing::Hug {
-            if horizontal {
-                n.layout_child.horizontal = s;
-            } else {
-                n.layout_child.vertical = s;
-            }
-        } else if horizontal {
-            n.layout_child.horizontal = Sizing::Fixed;
+/// Figma's Fixed / Hug / Fill for one axis of the selection, with the knock-on rules:
+/// Fill in a parent that hugs that axis turns the parent Fixed; Hug on a frame turns its
+/// Fill children on that axis Fixed; text that fills its width wraps (auto height).
+pub(crate) fn set_sizing(app: &mut App, sel: &[NodeId], horizontal: bool, s: Sizing) {
+    let mut tx = Tx::new();
+    let axis_of = |al: &AutoLayout| (horizontal == (al.direction == LayoutDirection::Horizontal), ());
+    for id in sel {
+        let Some(n) = tx.ed.node(&mut app.doc, *id) else { continue };
+        let child = if s == Sizing::Hug { Sizing::Fixed } else { s };
+        if horizontal {
+            n.layout_child.horizontal = child;
         } else {
-            n.layout_child.vertical = Sizing::Fixed;
+            n.layout_child.vertical = child;
         }
         if let Some(al) = n.kind.frame_props_mut().and_then(|f| f.auto_layout.as_mut()) {
-            let primary_h = al.direction == LayoutDirection::Horizontal;
-            let target = if horizontal == primary_h { &mut al.primary_sizing } else { &mut al.counter_sizing };
+            let (primary, _) = axis_of(al);
+            let target = if primary { &mut al.primary_sizing } else { &mut al.counter_sizing };
             *target = if s == Sizing::Hug { Sizing::Hug } else { Sizing::Fixed };
         }
         if let NodeKind::Text(t) = &mut n.kind {
-            if s == Sizing::Hug {
-                t.auto_resize = if horizontal { TextAutoResize::WidthAndHeight } else { TextAutoResize::Height };
-            } else if t.auto_resize != TextAutoResize::None {
-                t.auto_resize = TextAutoResize::None;
-            }
+            t.auto_resize = match (s, horizontal) {
+                (Sizing::Hug, true) => TextAutoResize::WidthAndHeight,
+                (Sizing::Hug, false) => TextAutoResize::Height,
+                // filling the width keeps the height hugging the wrapped lines
+                (Sizing::Fill, true) if t.auto_resize != TextAutoResize::None => TextAutoResize::Height,
+                (_, false) => TextAutoResize::None,
+                (_, true) if t.auto_resize == TextAutoResize::WidthAndHeight => TextAutoResize::Height,
+                _ => t.auto_resize,
+            };
             // Hug takes effect now, not at the next text edit (#71).
             n.size = crate::layout::fit_text(t, n.size);
         }
-    });
+        let parent = n.parent;
+        let kids = n.children.clone();
+        // Fill can't grow inside a parent that hugs this axis: the parent becomes Fixed.
+        if s == Sizing::Fill {
+            if let Some(p) = parent.and_then(|p| tx.ed.node(&mut app.doc, p)) {
+                if let Some(al) = p.kind.frame_props_mut().and_then(|f| f.auto_layout.as_mut()) {
+                    let (primary, _) = axis_of(al);
+                    let target = if primary { &mut al.primary_sizing } else { &mut al.counter_sizing };
+                    if *target == Sizing::Hug {
+                        *target = Sizing::Fixed;
+                    }
+                }
+            }
+        }
+        // A frame that hugs can't have children filling that axis: they become Fixed.
+        if s == Sizing::Hug {
+            for k in kids {
+                if let Some(c) = tx.ed.node(&mut app.doc, k) {
+                    let slot = if horizontal { &mut c.layout_child.horizontal } else { &mut c.layout_child.vertical };
+                    if *slot == Sizing::Fill {
+                        *slot = Sizing::Fixed;
+                    }
+                }
+            }
+        }
+        crate::layout::relayout_around(&mut app.doc, &mut tx.ed, *id);
+        if let Some(p) = parent {
+            crate::layout::relayout_around(&mut app.doc, &mut tx.ed, p);
+        }
+    }
+    app.run_tx(tx);
 }
 
 fn resize_selection(app: &mut App, sel: &[NodeId], w: Option<f32>, h: Option<f32>) {

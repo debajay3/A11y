@@ -1370,3 +1370,68 @@ fn blocked_cut_cannot_duplicate_a_used_main_on_paste() {
     s.shell.app.paste(clip.as_deref());
     assert_eq!(count(&s), before, "blocked cut incorrectly pastes a second independent main");
 }
+
+#[test]
+fn create_component_names_count_up_and_instances_nest() {
+    let mut s = Sim::new();
+    // automatic names become "Component N", one above the highest in the file
+    let a = s.by_name("Welcome");
+    s.shell.app.doc.nodes.get_mut(&a).unwrap().name = "Frame 7".into();
+    let first = s.app().next_component_name();
+    s.shell.app.selection = vec![a];
+    s.shell.app.create_single_component();
+    let ca = s.app().selection[0];
+    assert_eq!(s.app().doc.get(ca).unwrap().name, first);
+    let n: u32 = first.trim_start_matches("Component ").parse().unwrap();
+    assert_eq!(s.app().next_component_name(), format!("Component {}", n + 1));
+    // a typed name is kept
+    let hero = s.by_name("Hero");
+    s.shell.app.selection = vec![hero];
+    s.shell.app.create_single_component();
+    let ch = s.app().selection[0];
+    assert_eq!(s.app().doc.get(ch).unwrap().name, "Hero");
+    // Figma: an instance is wrapped in the new component and stays an instance (nested)
+    let inst = s.by_name("Get started");
+    s.shell.app.selection = vec![inst];
+    s.shell.app.create_single_component();
+    let wrap = s.app().selection[0];
+    assert!(matches!(s.app().doc.get(wrap).unwrap().kind, NodeKind::Component(_)));
+    assert!(matches!(s.app().doc.get(inst).unwrap().kind, NodeKind::Instance { .. }), "still an instance");
+    assert_eq!(s.app().doc.get(inst).unwrap().parent, Some(wrap));
+}
+
+#[test]
+fn auto_layout_fill_hug_fixed_follow_figma() {
+    use a11y_doc::{LayoutDirection, Sizing};
+    let mut s = Sim::new();
+    let welcome = s.by_name("Welcome");
+    let kids: Vec<_> = s.app().doc.get(welcome).unwrap().children.iter().take(2).copied().collect();
+    assert_eq!(kids.len(), 2);
+    s.shell.app.selection = kids.clone();
+    s.shell.app.toggle_auto_layout();
+    let g = s.app().doc.get(kids[0]).unwrap().parent.unwrap();
+    let al = |s: &Sim| s.app().doc.get(g).unwrap().kind.frame_props().unwrap().auto_layout.unwrap();
+    let horizontal_primary = al(&s).direction == LayoutDirection::Horizontal;
+    let hsizing = |s: &Sim| if horizontal_primary { al(s).primary_sizing } else { al(s).counter_sizing };
+    let vsizing = |s: &Sim| if horizontal_primary { al(s).counter_sizing } else { al(s).primary_sizing };
+    assert_eq!(hsizing(&s), Sizing::Hug);
+    // a child filling the width turns the hugging parent Fixed on that axis
+    crate::panels::properties::set_sizing(&mut s.shell.app, &[kids[0]], true, Sizing::Fill);
+    assert_eq!(s.app().doc.get(kids[0]).unwrap().layout_child.horizontal, Sizing::Fill);
+    assert_eq!(hsizing(&s), Sizing::Fixed);
+    // hugging again turns that Fill child Fixed
+    crate::panels::properties::set_sizing(&mut s.shell.app, &[g], true, Sizing::Hug);
+    assert_eq!(hsizing(&s), Sizing::Hug);
+    assert_eq!(s.app().doc.get(kids[0]).unwrap().layout_child.horizontal, Sizing::Fixed);
+    // resizing a hugging frame by hand makes it Fixed
+    assert_eq!(vsizing(&s), Sizing::Hug);
+    let (size, t) = {
+        let n = s.app().doc.get(g).unwrap();
+        (n.size, n.transform)
+    };
+    let mut tx = crate::edit::Tx::new();
+    crate::ops::apply_resize(&mut s.shell.app.doc, &mut tx.ed, g, a11y_doc::Vec2::new(size.x, size.y + 40.0), t, true);
+    s.shell.app.run_tx(tx);
+    assert_eq!(vsizing(&s), Sizing::Fixed);
+    assert_eq!(hsizing(&s), Sizing::Hug, "the other axis keeps hugging");
+}

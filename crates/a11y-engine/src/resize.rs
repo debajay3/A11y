@@ -2,12 +2,40 @@ use crate::{edit::Edit, layout};
 use a11y_doc::*;
 pub fn apply_resize(doc: &mut Document, ed: &mut Edit, id: NodeId, size: Vec2, transform: Affine, relayout: bool) {
     let Some((old, old_transform)) = doc.get(id).map(|n| (n.size, n.transform)) else { return };
+    let parent_al = doc.get(id).and_then(|n| n.parent).and_then(|p| doc.get(p)).and_then(|p| p.kind.frame_props()).is_some_and(|f| f.auto_layout.is_some());
     if let Some(n) = ed.node(doc, id) {
         n.size = size;
         n.transform = transform;
+        let (dw, dh) = ((size.x - old.x).abs() > 0.01, (size.y - old.y).abs() > 0.01);
         if let NodeKind::Text(t) = &mut n.kind {
-            if t.auto_resize == TextAutoResize::WidthAndHeight {
-                t.auto_resize = TextAutoResize::None;
+            // Figma: dragging the width of auto-width text wraps it (auto height); changing
+            // the height fixes the box.
+            t.auto_resize = match t.auto_resize {
+                TextAutoResize::WidthAndHeight if dh => TextAutoResize::None,
+                TextAutoResize::WidthAndHeight if dw => TextAutoResize::Height,
+                TextAutoResize::Height if dh => TextAutoResize::None,
+                other => other,
+            };
+        }
+        // Figma: resizing by hand makes the axis Fixed, whether it hugged its content or
+        // filled its auto-layout parent.
+        if let Some(al) = n.kind.frame_props_mut().and_then(|f| f.auto_layout.as_mut()) {
+            let primary_h = al.direction == LayoutDirection::Horizontal;
+            for (changed, horizontal) in [(dw, true), (dh, false)] {
+                if changed {
+                    let target = if horizontal == primary_h { &mut al.primary_sizing } else { &mut al.counter_sizing };
+                    if *target == Sizing::Hug {
+                        *target = Sizing::Fixed;
+                    }
+                }
+            }
+        }
+        if parent_al {
+            if dw && n.layout_child.horizontal == Sizing::Fill {
+                n.layout_child.horizontal = Sizing::Fixed;
+            }
+            if dh && n.layout_child.vertical == Sizing::Fill {
+                n.layout_child.vertical = Sizing::Fixed;
             }
         }
     }

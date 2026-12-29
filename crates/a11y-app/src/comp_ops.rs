@@ -85,14 +85,40 @@ impl App {
     }
 
     /// Ctrl+Alt+K: turns the selection into main components.
+    /// "Component N" with N one above the highest number already used in the file.
+    pub fn next_component_name(&self) -> String {
+        let n = self
+            .doc
+            .nodes
+            .values()
+            .filter(|n| matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_)))
+            .filter_map(|n| n.name.strip_prefix("Component ").and_then(|v| v.trim().parse::<u32>().ok()))
+            .max()
+            .unwrap_or(0);
+        format!("Component {}", n + 1)
+    }
+
     pub fn create_component(&mut self) {
         let tops = self.top_selection();
         let mut tx = Tx::new();
         let mut made = Vec::new();
         for id in tops {
-            let cmd = create_component(&mut self.doc, id);
+            // Layers still carrying their automatic name ("Frame 3", "Rectangle") become
+            // "Component N", counting up through the file; names someone typed are kept.
+            let auto = self.doc.get(id).is_some_and(|n| is_auto_name(&n.name));
+            // Figma: "Create component" on an instance nests it in a new component.
+            let is_inst = self.doc.get(id).is_some_and(|n| matches!(n.kind, NodeKind::Instance { .. }));
+            let cmd = if is_inst { wrap_in_component(&mut self.doc, id) } else { create_component(&mut self.doc, id) };
             if self.push_cmd(&mut tx, cmd) {
                 made.push(id);
+                if auto {
+                    let name = self.next_component_name();
+                    if let Some(c) = self.component_for(id) {
+                        if let Some(n) = tx.ed.node(&mut self.doc, c) {
+                            n.name = name;
+                        }
+                    }
+                }
             }
         }
         if made.is_empty() {
@@ -122,8 +148,9 @@ impl App {
             tx.cancel(&mut self.doc);
             return;
         };
+        let name = self.next_component_name();
         if let Some(n) = tx.ed.node(&mut self.doc, frame) {
-            n.name = "Component 1".into();
+            n.name = name;
         }
         let cmd = create_component(&mut self.doc, frame);
         if !self.push_cmd(&mut tx, cmd) {
@@ -830,4 +857,29 @@ impl App {
         }
         out
     }
+}
+
+/// Whether `name` is still a layer's automatic name: a kind name, optionally numbered
+/// ("Frame", "Frame 12", "Rectangle 3", "Group 2").
+pub fn is_auto_name(name: &str) -> bool {
+    const KINDS: [&str; 16] = [
+        "Frame",
+        "Group",
+        "Rectangle",
+        "Ellipse",
+        "Line",
+        "Arrow",
+        "Polygon",
+        "Star",
+        "Vector",
+        "Image",
+        "Text",
+        "Section",
+        "Boolean",
+        "Union",
+        "Instance",
+        "Slot",
+    ];
+    let base = name.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
+    KINDS.contains(&base)
 }
