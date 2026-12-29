@@ -123,7 +123,7 @@ fn instance_header(app: &mut App, ui: &mut Ui, pane: &mut Pane, inst: NodeId) {
         }
         pane.y += 26.0;
     }
-    section_sep(ui, pane, false);
+    pane.y += 4.0; // the property rows follow without a divider, as in Figma
 
     if let Some(anchor) = app.ui.inst_menu {
         let changed = has_changes(app, inst);
@@ -180,6 +180,7 @@ fn instance_props(app: &mut App, ui: &mut Ui, pane: &mut Pane, inst: NodeId) {
     let defs = prop_defs(&app.doc, comp);
     let nested = exposed_copies(&app.doc, inst);
     if defs.is_empty() && nested.is_empty() {
+        pane.y += 8.0;
         section_sep(ui, pane, false);
         return;
     }
@@ -207,7 +208,7 @@ fn instance_props(app: &mut App, ui: &mut Ui, pane: &mut Pane, inst: NodeId) {
             prop_control(app, ui, pane, n, def, &format!("{name}/"));
         }
     }
-    pane.y += 4.0;
+    pane.y += theme::SECTION_BOTTOM_PAD;
     section_sep(ui, pane, false);
 }
 
@@ -407,7 +408,7 @@ fn slot_section(app: &mut App, ui: &mut Ui, pane: &mut Pane, slot: NodeId) {
             MenuResult::Open => {}
         }
     }
-    pane.y += 4.0;
+    pane.y += theme::SECTION_BOTTOM_PAD;
     section_sep(ui, pane, false);
 }
 
@@ -620,7 +621,7 @@ fn component_props(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
         }
     }
     prop_add_menu(app, ui, owner);
-    pane.y += 4.0;
+    pane.y += theme::SECTION_BOTTOM_PAD;
     protection_row(app, ui, pane, id);
     section_sep(ui, pane, false);
 }
@@ -677,7 +678,7 @@ fn current_variant(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
         sublabel(ui, pane, "Another variant has the same property values.");
     }
     prop_add_menu(app, ui, set);
-    pane.y += 4.0;
+    pane.y += theme::SECTION_BOTTOM_PAD;
     protection_row(app, ui, pane, id);
     section_sep(ui, pane, false);
 }
@@ -791,7 +792,7 @@ fn layer_controls(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
         any = true;
     }
     if any {
-        pane.y += 4.0;
+        pane.y += theme::SECTION_BOTTOM_PAD;
         section_sep(ui, pane, false);
     }
 }

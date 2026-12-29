@@ -912,8 +912,10 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         if resp.hovered() {
             ui.painter().rect_filled(name_r, theme::cr(4), theme::BG_HOVER);
         }
-        ui.painter().text(Pos2::new(name_r.left() + 4., name_r.center().y), Align2::LEFT_CENTER, label, theme::font_large_strong(), theme::TEXT);
-        icons::paint(ui.painter(), Icon::ChevronDown, Pos2::new(name_r.left() + width + 14., name_r.center().y), 12., theme::ICON_SECONDARY);
+        // the name lines up with the content column below ("From this file", labels)
+        let tx = theme::SECTION_CONTENT_X - (theme::RIGHT_NAME_FIELD_X - 1.0);
+        ui.painter().text(Pos2::new(name_r.left() + tx, name_r.center().y), Align2::LEFT_CENTER, label, theme::font_large_strong(), theme::TEXT);
+        icons::paint(ui.painter(), Icon::ChevronDown, Pos2::new(name_r.left() + tx + width + 10., name_r.center().y), 12., theme::ICON_SECONDARY);
         widgets::record(ui, "instance-swap", name_r);
         widgets::record(ui, "inspector-layer-name", name_r);
         if resp.clicked() {
@@ -1159,7 +1161,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
             }
         }
         row_end(pane);
-        pane.y += 4.0;
+        pane.y += theme::SECTION_BOTTOM_PAD;
     });
 
     // ---- Layout (Figma UI3). Frames: "Layout" (Resize to fit, Add auto layout) or "Auto
@@ -1253,7 +1255,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
                 });
             }
         });
-        pane.y += 4.0;
+        pane.y += theme::SECTION_BOTTOM_PAD;
     }
 
     // ---- Layout: dimensions and resizing of everything else (several layers: Spacing too)
@@ -1279,7 +1281,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
             if multi {
                 spacing_ui(app, ui, pane, sel, None);
             }
-            pane.y += 4.0;
+            pane.y += theme::SECTION_BOTTOM_PAD;
         });
     }
 
@@ -1295,7 +1297,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
             section_sep(ui, pane, false);
             title(ui, pane, "Typography", None, false);
             super::typography::section(app, ui, pane, sel, t);
-            pane.y += 4.0;
+            pane.y += theme::SECTION_BOTTOM_PAD;
         }
 
         // ---- Appearance (Figma): visibility and blend mode in the title, captioned Opacity and
@@ -1375,7 +1377,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         if is_frame {
             var_bind::mode_rows(app, ui, pane, sel);
         }
-        pane.y += 4.0;
+        pane.y += theme::SECTION_BOTTOM_PAD;
 
         // ---- Fill
         if is_text {
