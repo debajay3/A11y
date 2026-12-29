@@ -515,11 +515,13 @@ fn context_menu_detaches_and_combines() {
     let at = s.app().ui.ctx_menu.expect("menu opens at the pointer");
     let labels = crate::panels::context::labels(s.app());
     let idx = labels.iter().position(|l| l == "Detach instance").unwrap();
-    assert!(labels.contains(&"Combine as variants".to_string()) && labels.contains(&"Create component".to_string()));
-    // Items are 24px tall with a 17px separator block after "Add auto layout" (index 4).
-    let sep = if idx > 4 { crate::widgets::menu::SEP_H } else { 0.0 };
-    let y = at.y + theme::MENU_PADDING + idx as f32 * theme::MENU_ITEM_HEIGHT + sep + theme::MENU_ITEM_HEIGHT / 2.0;
-    s.click(Pos2::new(at.x + 60.0, y));
+    // Figma: an instance offers its own actions instead of "Create component".
+    assert!(labels.contains(&"Go to main component".to_string()) && !labels.contains(&"Create component".to_string()));
+    assert!(labels.contains(&"Paste to replace".to_string()) && labels.contains(&"Bring forward".to_string()));
+    let _ = (at, idx);
+    // the menu may shift to stay on screen: click the row where it was drawn
+    let row = s.rect_of("menu-item-Detach instance");
+    s.click(row.center());
     assert!(s.app().ui.ctx_menu.is_none());
     assert!(matches!(s.app().doc.get(inst).unwrap().kind, NodeKind::Frame(_)));
 }

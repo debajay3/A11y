@@ -86,7 +86,7 @@ fn change_paints(app: &mut App, key: Key, alt: bool) {
         }
     });
 }
-fn properties(app: &mut App, copy: bool) {
+pub(crate) fn properties(app: &mut App, copy: bool) {
     if copy {
         if let Some(n) = app.selection.first().and_then(|id| app.doc.get(*id)) {
             app.ui.copied_appearance = Some(Box::new(n.clone()));

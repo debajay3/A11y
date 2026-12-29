@@ -37,85 +37,216 @@ fn select_submenu(has: bool) -> Entry {
     Entry { item: MenuItem::new("Select").disabled(!has).sep(), act: None, kids }
 }
 
-/// Entries given the current selection.
+/// Platform shortcut text: macOS symbols or Ctrl/Alt words.
+fn key(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
+/// Layers under the right-click point, topmost first (Figma's "Select layer" submenu).
+fn layers_at(app: &App) -> Vec<a11y_doc::NodeId> {
+    let Some(at) = app.ui.ctx_menu else { return vec![] };
+    if !app.canvas_rect.contains(at) {
+        return vec![];
+    }
+    let p = app.view.to_page(app.canvas_rect.min, at);
+    fn rec(doc: &a11y_doc::Document, id: a11y_doc::NodeId, p: a11y_doc::Vec2, out: &mut Vec<a11y_doc::NodeId>) {
+        let Some(n) = doc.get(id) else { return };
+        for c in n.children.iter().rev() {
+            let Some(k) = doc.get(*c) else { continue };
+            if !k.visible || !crate::util::world_aabb(doc, *c).contains(p) {
+                continue;
+            }
+            // children paint above their parent
+            rec(doc, *c, p, out);
+            out.push(*c);
+        }
+    }
+    let mut out = Vec::new();
+    rec(&app.doc, app.page, p, &mut out);
+    out.truncate(12);
+    out
+}
+
+/// Entries given the current selection, in Figma UI3's order: clipboard, select, order,
+/// structure, auto layout and components, plugins, visibility, flips, page and delete.
 fn entries(app: &App) -> Vec<Entry> {
     let has = !app.selection.is_empty();
     if !has && !app.is_board() && !app.is_deck() {
         return canvas_entries(app);
     }
+    let ro = app.read_only();
+    let one = match app.selection.as_slice() {
+        [id] => app.doc.get(*id),
+        _ => None,
+    };
     let insts = app.selected_instances();
     let has_inst = !insts.is_empty();
-    let any_container =
-        app.selection.iter().any(|id| app.doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Group | NodeKind::Frame(_) | NodeKind::Section)));
+    let kind_of = |f: fn(&NodeKind) -> bool| app.selection.iter().any(|id| app.doc.get(*id).is_some_and(|n| f(&n.kind)));
+    let any_group = kind_of(|k| matches!(k, NodeKind::Group));
+    let any_frame = kind_of(|k| matches!(k, NodeKind::Frame(_)));
+    let any_section = kind_of(|k| matches!(k, NodeKind::Section));
+    let is_text = one.is_some_and(|n| matches!(n.kind, NodeKind::Text(_)));
+    let is_main = one.is_some_and(|n| matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_)));
+    let has_al = one.and_then(|n| n.kind.frame_props()).is_some_and(|f| f.auto_layout.is_some());
     let can_create = app
         .selection
         .iter()
         .any(|id| app.doc.get(*id).is_some_and(|n| !matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_) | NodeKind::Page { .. })));
     let can_mark = app.selection.iter().any(|id| crate::dev::markable(app, *id));
     let has_status = app.selection.iter().any(|id| app.doc.get(*id).is_some_and(|n| n.dev.status.is_some()));
+    let has_clip = app.clip.is_some();
+
+    // ---- clipboard
+    let mut copy_as: Vec<(MenuItem, Action)> = Vec::new();
+    for (kind, label) in super::export::COPY_ITEMS.iter() {
+        let sc = if matches!(kind, super::export::CopyKind::Png) { key("⇧⌘C", "Ctrl+Shift+C") } else { "" };
+        copy_as.push((MenuItem::new(*label).shortcut(sc).disabled(one.is_none()), Action::CopyFormat(*kind)));
+    }
+    if let Some(last) = copy_as.last_mut() {
+        last.0 = last.0.clone().sep();
+    }
+    copy_as.push((MenuItem::new("Copy properties").shortcut(key("⌥⌘C", "Ctrl+Alt+C")).disabled(one.is_none()), Action::CopyProperties));
+    copy_as.push((
+        MenuItem::new("Paste properties").shortcut(key("⌥⌘V", "Ctrl+Alt+V")).disabled(ro || app.ui.copied_appearance.is_none()),
+        Action::PasteProperties,
+    ));
     let mut list = vec![
-        leaf(MenuItem::new("Duplicate").shortcut("Ctrl+D").disabled(!has), Action::Duplicate),
-        leaf(MenuItem::new("Group selection").shortcut("Ctrl+G").disabled(!has), Action::Group),
-        leaf(MenuItem::new("Frame selection").shortcut("Ctrl+Alt+G").disabled(!has), Action::FrameSelection),
-        leaf(MenuItem::new("Ungroup").shortcut("Ctrl+Shift+G").disabled(!any_container), Action::Ungroup),
-        leaf(MenuItem::new("Add auto layout").shortcut("Shift+A").disabled(!has).sep(), Action::AutoLayout),
-        leaf(MenuItem::new("Create component").shortcut("Ctrl+Alt+K").disabled(!can_create), Action::CreateComponent),
-        leaf(MenuItem::new("Combine as variants").shortcut("Ctrl+Shift+K").disabled(!has), Action::CombineVariants),
-        leaf(MenuItem::new("Detach instance").shortcut("Ctrl+Alt+B").disabled(!has_inst), Action::Detach),
-        leaf(
-            MenuItem::new("Go to main component").shortcut(if cfg!(target_os = "macos") { "⌃⌥⌘K" } else { "Ctrl+Alt+Shift+K" }).disabled(!has_inst),
-            Action::GoToMain,
-        ),
-        leaf(MenuItem::new("Reset all changes").disabled(!has_inst).sep(), Action::ResetInstance),
-        leaf(MenuItem::new("Bring to front").shortcut("Ctrl+Shift+]").disabled(!has), Action::BringToFront),
-        leaf(MenuItem::new("Send to back").shortcut("Ctrl+Shift+[").disabled(!has).sep(), Action::SendToBack),
-        select_submenu(has),
-        leaf(MenuItem::new("Mark as ready for dev").disabled(!can_mark), Action::MarkReadyForDev),
+        leaf(MenuItem::new("Copy").shortcut(key("⌘C", "Ctrl+C")), Action::Copy),
+        leaf(MenuItem::new("Paste here").disabled(ro || !has_clip), Action::PasteHere),
+        leaf(MenuItem::new("Paste to replace").shortcut(key("⇧⌘R", "Ctrl+Shift+R")).disabled(ro || !has_clip || app.delete_blocked()), Action::PasteToReplace),
+        Entry { item: MenuItem::new("Copy/Paste as").sep(), act: None, kids: copy_as },
     ];
-    if has_status {
-        list.push(leaf(MenuItem::new("Mark as completed"), Action::MarkCompleted));
-        list.push(leaf(MenuItem::new("Remove dev status"), Action::ClearDevStatus));
+
+    // ---- select
+    let under: Vec<(MenuItem, Action)> = layers_at(app)
+        .into_iter()
+        .filter_map(|id| app.doc.get(id).map(|n| (MenuItem::new(n.name.clone()).checked(app.selection.contains(&id)), Action::SelectLayer(id))))
+        .collect();
+    if !under.is_empty() {
+        list.push(Entry { item: MenuItem::new("Select layer"), act: None, kids: under });
     }
-    if app.add_variant_source().is_some() {
-        list.push(leaf(MenuItem::new("Add variant").sep(), Action::AddVariant));
+    list.push(select_submenu(has));
+
+    // ---- order
+    list.extend([
+        leaf(MenuItem::new("Bring to front").shortcut("]").disabled(ro), Action::BringToFront),
+        leaf(MenuItem::new("Bring forward").shortcut(key("⌘]", "Ctrl+]")).disabled(ro), Action::BringForward),
+        leaf(MenuItem::new("Send backward").shortcut(key("⌘[", "Ctrl+[")).disabled(ro), Action::SendBackward),
+        leaf(MenuItem::new("Send to back").shortcut("[").disabled(ro).sep(), Action::SendToBack),
+    ]);
+
+    // ---- structure
+    list.push(leaf(MenuItem::new("Group selection").shortcut(key("⌘G", "Ctrl+G")).disabled(ro), Action::Group));
+    list.push(leaf(MenuItem::new("Frame selection").shortcut(key("⌥⌘G", "Ctrl+Alt+G")).disabled(ro), Action::FrameSelection));
+    if any_group || any_frame || any_section {
+        let label = if any_group {
+            "Ungroup"
+        } else if any_section {
+            "Remove section"
+        } else {
+            "Remove frame"
+        };
+        list.push(leaf(MenuItem::new(label).shortcut(key("⇧⌘G", "Ctrl+Shift+G")).disabled(ro), Action::Ungroup));
     }
-    if let [one] = app.selection.as_slice() {
-        if app.doc.get(*one).is_some_and(|n| matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_))) {
-            let any = a11y_doc::usage_count(&app.doc, *one) > 0;
-            list.push(leaf(MenuItem::new("Select all instances").disabled(!any).sep(), Action::SelectInstances));
+    if !any_section {
+        list.push(leaf(MenuItem::new("Flatten").shortcut(key("⌘E", "Ctrl+E")).disabled(ro), Action::Flatten));
+        list.push(leaf(MenuItem::new("Outline stroke").shortcut(key("⌥⌘O", "Ctrl+Alt+O")).disabled(ro), Action::OutlineStroke));
+        let mask = one.is_some_and(|n| n.is_mask);
+        list.push(leaf(
+            MenuItem::new(if mask { "Remove mask" } else { "Use as mask" }).shortcut(key("⌃⌘M", "Ctrl+Alt+M")).disabled(ro).sep(),
+            Action::UseAsMask,
+        ));
+    } else if let Some(last) = list.last_mut() {
+        last.item = last.item.clone().sep();
+    }
+
+    // ---- auto layout and components
+    if !any_section && !is_text {
+        let label = if has_al { "Remove auto layout" } else { "Add auto layout" };
+        list.push(leaf(MenuItem::new(label).shortcut(if has_al { key("⌥⇧A", "Alt+Shift+A") } else { "Shift+A" }).disabled(ro), Action::AutoLayout));
+    }
+    if has_inst {
+        list.push(leaf(MenuItem::new("Go to main component").shortcut(key("⌃⌥⌘K", "Ctrl+Alt+Shift+K")), Action::GoToMain));
+        list.push(leaf(MenuItem::new("Push changes to main component").disabled(ro || insts.len() != 1), Action::PushToMain));
+        list.push(leaf(MenuItem::new("Reset all changes").disabled(ro), Action::ResetInstance));
+        list.push(leaf(MenuItem::new("Detach instance").shortcut(key("⌥⌘B", "Ctrl+Alt+B")).disabled(ro), Action::Detach));
+    } else if is_main {
+        if app.add_variant_source().is_some() {
+            list.push(leaf(MenuItem::new("Add variant").disabled(ro), Action::AddVariant));
         }
+        let any = one.is_some_and(|n| a11y_doc::usage_count(&app.doc, n.id) > 0);
+        list.push(leaf(MenuItem::new("Select all instances").disabled(!any), Action::SelectInstances));
+    } else {
+        list.push(leaf(MenuItem::new("Create component").shortcut(key("⌥⌘K", "Ctrl+Alt+K")).disabled(ro || !can_create), Action::CreateComponent));
+    }
+    if app.selection.len() > 1 {
+        list.push(leaf(MenuItem::new("Combine as variants").shortcut(key("⇧⌘K", "Ctrl+Shift+K")).disabled(ro), Action::CombineVariants));
     }
     if let Some((_, on)) = app.slot_target() {
-        list.push(leaf(MenuItem::new(if on { "Remove slot" } else { "Convert to slot" }).sep(), Action::ToggleSlot));
+        list.push(leaf(MenuItem::new(if on { "Remove slot" } else { "Convert to slot" }), Action::ToggleSlot));
     } else if app.can_wrap_in_slot() {
-        list.push(leaf(MenuItem::new("Wrap in new slot").sep(), Action::WrapInSlot));
+        list.push(leaf(MenuItem::new("Wrap in new slot"), Action::WrapInSlot));
     }
     if let Some(slot) = app.selected_slot() {
         let n = app.doc.get(slot);
         let has_kids = n.is_some_and(|n| !n.children.is_empty());
         let modified = n.is_some_and(|n| n.component.overrides.contains(&a11y_doc::OverrideField::SlotContent));
         list.push(leaf(MenuItem::new("Delete contents").disabled(!has_kids), Action::ClearSlot));
-        list.push(leaf(MenuItem::new("Reset slot").disabled(!modified).sep(), Action::ResetSlot));
+        list.push(leaf(MenuItem::new("Reset slot").disabled(!modified), Action::ResetSlot));
     }
-    list.push(leaf(MenuItem::new("Generate image…"), Action::AiGenerate));
-    list.push(leaf(MenuItem::new("Edit image with AI…").disabled(app.ai_editable().is_none()).sep(), Action::AiEdit));
-    if let [id] = app.selection.as_slice() {
-        let disabled = !app.can_rename(*id);
-        list.push(leaf(MenuItem::new("Rename").shortcut(if cfg!(target_os = "macos") { "⌘R" } else { "Ctrl+R" }).disabled(disabled), Action::RenameLayer));
+    if let Some(last) = list.last_mut() {
+        last.item = last.item.clone().sep();
     }
-    list.push(leaf(MenuItem::new("Delete").shortcut("Del").disabled(!has || app.delete_blocked()), Action::Delete));
-    if cfg!(feature = "enhanced-desktop") {
-        let extras = if matches!(app.selection.as_slice(), [id] if app.doc.get(*id).is_some_and(|node| matches!(node.kind, NodeKind::Frame(_)))) {
-            frame_entries(app)
-        } else {
-            Vec::new()
-        };
-        for extra in extras {
-            if !list.iter().any(|item| item.item.label == extra.item.label || (extra.act.is_some() && item.act == extra.act)) {
-                list.push(extra);
-            }
-        }
+
+    // ---- motion (A11y) and plugins
+    if any_frame {
+        list.push(leaf(MenuItem::new("Open motion timeline"), Action::OpenMotion));
     }
+    list.push(Entry { item: MenuItem::new("Plugins").sep(), act: None, kids: vec![(MenuItem::new("Manage plugins…"), Action::Plugins)] });
+
+    // ---- visibility, lock, flips
+    list.push(leaf(MenuItem::new("Show/Hide").shortcut(key("⇧⌘H", "Ctrl+Shift+H")).disabled(ro), Action::ShowHide));
+    list.push(leaf(MenuItem::new("Lock/Unlock").shortcut(key("⇧⌘L", "Ctrl+Shift+L")).disabled(ro).sep(), Action::LockUnlock));
+    if !any_section {
+        list.push(leaf(MenuItem::new("Flip horizontal").shortcut("Shift+H").disabled(ro), Action::Flip(true)));
+        list.push(leaf(MenuItem::new("Flip vertical").shortcut("Shift+V").disabled(ro).sep(), Action::Flip(false)));
+    }
+
+    // ---- images (A11y), page, dev, rename, delete
+    list.push(Entry {
+        item: MenuItem::new("AI image").sep(),
+        act: None,
+        kids: vec![
+            (MenuItem::new("Generate image…").disabled(ro), Action::AiGenerate),
+            (MenuItem::new("Edit image with AI…").disabled(ro || app.ai_editable().is_none()), Action::AiEdit),
+        ],
+    });
+    let pages: Vec<(MenuItem, Action)> = app
+        .doc
+        .pages
+        .iter()
+        .copied()
+        .filter(|id| *id != app.page)
+        .filter_map(|id| app.doc.get(id).map(|page| (MenuItem::new(page.name.as_str()), Action::MoveToPage(id))))
+        .collect();
+    let can_move = !ro && !pages.is_empty();
+    list.push(Entry { item: MenuItem::new("Move to page").disabled(!can_move), act: None, kids: pages });
+    list.push(leaf(MenuItem::new("Mark as ready for dev").disabled(!can_mark), Action::MarkReadyForDev));
+    if has_status {
+        list.push(leaf(MenuItem::new("Mark as completed"), Action::MarkCompleted));
+        list.push(leaf(MenuItem::new("Remove dev status"), Action::ClearDevStatus));
+    }
+    if let Some(last) = list.last_mut() {
+        last.item = last.item.clone().sep();
+    }
+    if let Some(n) = one {
+        list.push(leaf(MenuItem::new("Rename").shortcut(key("⌘R", "Ctrl+R")).disabled(!app.can_rename(n.id)), Action::RenameLayer));
+    }
+    list.push(leaf(MenuItem::new("Delete").shortcut(key("⌫", "Del")).disabled(ro || app.delete_blocked()), Action::Delete));
     list
 }
 
@@ -137,48 +268,6 @@ fn canvas_entries(app: &App) -> Vec<Entry> {
                 (MenuItem::new("Browse assets"), Action::BrowseAssets),
             ],
         },
-    ]
-}
-
-/// Project-editor frame actions, grouped by workflow.
-fn frame_entries(app: &App) -> Vec<Entry> {
-    let read_only = app.read_only();
-    let command = |mac, other| if cfg!(target_os = "macos") { mac } else { other };
-    let copy_formats = super::export::COPY_ITEMS.iter().map(|(kind, label)| (MenuItem::new(*label), Action::CopyFormat(*kind))).collect();
-    let pages: Vec<_> = app
-        .doc
-        .pages
-        .iter()
-        .copied()
-        .filter(|id| *id != app.page)
-        .filter_map(|id| app.doc.get(id).map(|page| (MenuItem::new(page.name.as_str()), Action::MoveToPage(id))))
-        .collect();
-    let can_move = !read_only && !pages.is_empty();
-    let edit = |label, action| leaf(MenuItem::new(label).disabled(read_only), action);
-    let shortcut = |label, key, action| leaf(MenuItem::new(label).shortcut(key).disabled(read_only), action);
-    vec![
-        leaf(MenuItem::new("Copy").shortcut(command("⌘C", "Ctrl+C")), Action::Copy),
-        shortcut("Paste", command("⌘V", "Ctrl+V"), Action::Paste),
-        Entry { item: MenuItem::new("Copy as"), act: None, kids: copy_formats },
-        leaf(MenuItem::new("Open motion timeline").sep(), Action::OpenMotion),
-        Entry { item: MenuItem::new("Move to page").disabled(!can_move), act: None, kids: pages },
-        shortcut("Bring to front", command("⇧⌘]", "Ctrl+Shift+]"), Action::BringToFront),
-        leaf(MenuItem::new("Send to back").shortcut(command("⇧⌘[", "Ctrl+Shift+[")).disabled(read_only).sep(), Action::SendToBack),
-        shortcut("Group selection", command("⌘G", "Ctrl+G"), Action::Group),
-        shortcut("Frame selection", command("⌥⌘G", "Ctrl+Alt+G"), Action::FrameSelection),
-        edit("Ungroup", Action::Ungroup),
-        edit("Flatten", Action::Flatten),
-        edit("Outline stroke", Action::OutlineStroke),
-        leaf(MenuItem::new("Use as mask").disabled(read_only).sep(), Action::UseAsMask),
-        shortcut("Add / remove auto layout", "Shift+A", Action::AutoLayout),
-        edit("Create component", Action::CreateComponent),
-        leaf(MenuItem::new("Plugins").sep(), Action::Plugins),
-        edit("Show / Hide", Action::ShowHide),
-        leaf(MenuItem::new("Lock / Unlock").disabled(read_only).sep(), Action::LockUnlock),
-        edit("Flip horizontal", Action::Flip(true)),
-        edit("Flip vertical", Action::Flip(false)),
-        edit("Duplicate", Action::Duplicate),
-        leaf(MenuItem::new("Delete").disabled(read_only || app.delete_blocked()), Action::Delete),
     ]
 }
 
