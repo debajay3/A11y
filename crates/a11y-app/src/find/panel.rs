@@ -183,7 +183,10 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
 
     // ---- title
     let title = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(region.width(), theme::LAYER_HEADER_HEIGHT));
-    p.text(Pos2::new(x0 + theme::PANEL_PADDING_X, title.center().y), Align2::LEFT_CENTER, "Find and replace", theme::font_body_strong(), theme::TEXT);
+    // Locating a component's instances is its own panel: a title, what is listed and the results.
+    let locating = app.find.instances_of.is_some();
+    let heading = if locating { "Locate instances" } else { "Find and replace" };
+    p.text(Pos2::new(x0 + theme::PANEL_PADDING_X, title.center().y), Align2::LEFT_CENTER, crate::i18n::tr(heading), theme::font_body_strong(), theme::TEXT);
     let close =
         Rect::from_min_size(Pos2::new(x1 - theme::PANEL_ACTION_RIGHT_PAD - theme::PANEL_ACTION_BUTTON, y + 8.0), Vec2::splat(theme::PANEL_ACTION_BUTTON));
     if widgets::icon_button(ui, close, "find-close", Icon::Close, false, "Close (Esc)").clicked() {
@@ -198,7 +201,7 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
     let fr = Rect::from_min_max(Pos2::new(field_x, y), Pos2::new(x1 - 8.0, y + theme::FIND_FIELD_H));
     let tg = Rect::from_min_size(Pos2::new(row.left() - 2.0, y + (theme::FIND_FIELD_H - 24.0) / 2.0), Vec2::splat(24.0));
     let chev = if app.find.show_replace { Icon::ChevronDown } else { Icon::ChevronRight };
-    if widgets::icon_button(ui, tg, "find-replace-toggle", chev, false, "Toggle replace").clicked() {
+    if !locating && widgets::icon_button(ui, tg, "find-replace-toggle", chev, false, "Toggle replace").clicked() {
         app.find.show_replace = !app.find.show_replace;
     }
     widgets::record(ui, "find:replace-toggle", tg);
@@ -213,7 +216,8 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
             next = !prev && i.consume_key(Modifiers::NONE, Key::Enter);
         });
     }
-    let toggles_w = theme::FIND_TOGGLE_SIZE * 3.0 + 4.0;
+    let toggles_w = if locating { 0.0 } else { theme::FIND_TOGGLE_SIZE * 3.0 + 4.0 };
+    let fr = if locating { Rect::from_min_max(Pos2::new(x0 + 8.0, fr.top()), fr.max) } else { fr };
     let text_rect = Rect::from_min_max(fr.min, Pos2::new(fr.right() - toggles_w, fr.bottom()));
     if let Some(main) = app.find.instances_of {
         // Locating instances: the field shows what is listed; typing a query goes back to search.
@@ -235,13 +239,15 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
     let ty = fr.center().y - theme::FIND_TOGGLE_SIZE / 2.0;
     let tx = |k: f32| Pos2::new(fr.right() - 2.0 - theme::FIND_TOGGLE_SIZE * (3.0 - k), ty);
     let tsz = Vec2::splat(theme::FIND_TOGGLE_SIZE);
-    if toggle(ui, Rect::from_min_size(tx(0.0), tsz), "case", "Aa", "Match case", app.find.opts.match_case) {
+    if locating {
+        // no search options while locating
+    } else if toggle(ui, Rect::from_min_size(tx(0.0), tsz), "case", "Aa", "Match case", app.find.opts.match_case) {
         app.find.opts.match_case = !app.find.opts.match_case;
     }
-    if toggle(ui, Rect::from_min_size(tx(1.0), tsz), "word", "ab", "Match whole word", app.find.opts.whole_word) {
+    if !locating && toggle(ui, Rect::from_min_size(tx(1.0), tsz), "word", "ab", "Match whole word", app.find.opts.whole_word) {
         app.find.opts.whole_word = !app.find.opts.whole_word;
     }
-    if toggle(ui, Rect::from_min_size(tx(2.0), tsz), "regex", ".*", "Use regular expression", app.find.opts.regex) {
+    if !locating && toggle(ui, Rect::from_min_size(tx(2.0), tsz), "regex", ".*", "Use regular expression", app.find.opts.regex) {
         app.find.opts.regex = !app.find.opts.regex;
     }
     y += theme::FIND_FIELD_H + theme::FIND_ROW_GAP;
@@ -249,7 +255,7 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
     // ---- replace row and buttons
     let mut replace_one = false;
     let mut replace_all = false;
-    if app.find.show_replace {
+    if app.find.show_replace && !locating {
         let rr = Rect::from_min_max(Pos2::new(field_x, y), Pos2::new(x1 - 8.0, y + theme::FIND_FIELD_H));
         let rid = ui.id().with("find-replace");
         let rfocused = ui.memory(|m| m.has_focus(rid));
@@ -277,7 +283,6 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
     // ---- status row: count, scope, previous / next
     let status = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(region.width(), theme::FIND_STATUS_H));
     let n = app.find.results.len();
-    let locating = app.find.instances_of.is_some();
     let (msg, col) = match (&app.find.error, app.find.query.is_empty() && !locating, n) {
         (None, _, n) if locating => {
             let at = app.find.current.map(|c| format!("{} of ", c + 1)).unwrap_or_default();
@@ -299,14 +304,16 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
     clipped(ui, msg_rect, |ui| {
         ui.painter().text(Pos2::new(msg_rect.left(), status.center().y), Align2::LEFT_CENTER, &msg, font.clone(), col);
     });
-    let cr = ui.interact(chip, ui.id().with("find-scope"), Sense::click());
-    if cr.hovered() {
-        p.rect_filled(chip, theme::cr(theme::RADIUS_SMALL), theme::BG_TRANSPARENT_HOVER);
-    }
-    p.text(chip.center(), Align2::CENTER_CENTER, scope_label, font, if cr.hovered() { theme::TEXT } else { theme::TEXT_SECONDARY });
-    widgets::record(ui, "find:scope", chip);
-    if cr.on_hover_text("Where to search").clicked() {
-        app.cycle_find_scope();
+    if !locating {
+        let cr = ui.interact(chip, ui.id().with("find-scope"), Sense::click());
+        if cr.hovered() {
+            p.rect_filled(chip, theme::cr(theme::RADIUS_SMALL), theme::BG_TRANSPARENT_HOVER);
+        }
+        p.text(chip.center(), Align2::CENTER_CENTER, scope_label, font, if cr.hovered() { theme::TEXT } else { theme::TEXT_SECONDARY });
+        widgets::record(ui, "find:scope", chip);
+        if cr.on_hover_text("Where to search").clicked() {
+            app.cycle_find_scope();
+        }
     }
     prev |= chevron(ui, pv, "prev", true, n > 0, "Previous result (Shift+Enter)");
     next |= chevron(ui, nx, "next", false, n > 0, "Next result (Enter)");

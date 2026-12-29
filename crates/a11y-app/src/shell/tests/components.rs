@@ -1531,6 +1531,11 @@ fn locating_instances_works_like_search_results() {
     assert_eq!(s.app().selection, vec![first], "the first instance is selected and shown");
     s.frame(vec![]);
     // stepping wraps through the list like search results
+    // a locate-only panel: no replace row, no search options, no scope chip
+    s.shell.app.find.show_replace = true;
+    s.frame(vec![]);
+    assert!(s.try_rect_of("find:search").is_some(), "the panel is drawn");
+    assert!(s.try_rect_of("find:replace").is_none() && s.try_rect_of("find:scope").is_none());
     s.shell.app.find_step(1);
     assert_eq!(s.app().find.current, Some(if n > 1 { 1 } else { 0 }));
     s.shell.app.close_find();
