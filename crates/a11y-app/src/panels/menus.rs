@@ -828,6 +828,8 @@ pub fn preset_menu(ctx: &Context, app: &mut App, spec: &str, screen: Rect) -> bo
             app.ui.menu_anchor = Some(super::toolbar::chevron_rect(screen, g));
         }
         "palette" => run(app, ctx, Action::OpenPalette),
+        // Right-click menu of the selection, opened near the top left of the canvas.
+        "context" => app.ui.ctx_menu = Some(Pos2::new(screen.left() + 420.0, screen.top() + 90.0)),
         _ => return false,
     }
     true

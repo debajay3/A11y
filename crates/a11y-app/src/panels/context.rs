@@ -102,6 +102,11 @@ fn entries(app: &App) -> Vec<Entry> {
 
     // ---- clipboard
     let mut copy_as: Vec<(MenuItem, Action)> = Vec::new();
+    // Figma: "Copy as text" first, for anything holding text.
+    let has_text = one.is_some_and(|n| !super::export::text_of(&app.doc, n.id).is_empty());
+    if has_text {
+        copy_as.push((MenuItem::new("Copy as text"), Action::CopyFormat(super::export::CopyKind::Text)));
+    }
     for (kind, label) in super::export::COPY_ITEMS.iter() {
         let sc = if matches!(kind, super::export::CopyKind::Png) { key("⇧⌘C", "Ctrl+Shift+C") } else { "" };
         copy_as.push((MenuItem::new(*label).shortcut(sc).disabled(one.is_none()), Action::CopyFormat(*kind)));

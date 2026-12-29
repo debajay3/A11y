@@ -221,6 +221,12 @@ pub enum Icon {
     TextAutoHeight,
     /// Text resizing: fixed size.
     TextFixed,
+    /// Stroke join: miter.
+    JoinMiter,
+    /// Stroke join: bevel.
+    JoinBevel,
+    /// Stroke join: round.
+    JoinRound,
 }
 
 impl Icon {
@@ -388,6 +394,9 @@ impl Icon {
         Icon::TextAutoWidth,
         Icon::TextAutoHeight,
         Icon::TextFixed,
+        Icon::JoinMiter,
+        Icon::JoinBevel,
+        Icon::JoinRound,
     ];
 
     /// Name of the vendored Lucide icon that stands in for this one (None for the logo).
@@ -554,6 +563,9 @@ impl Icon {
             Icon::TextAutoWidth => "a11y-text-auto-width",
             Icon::TextAutoHeight => "a11y-text-auto-height",
             Icon::TextFixed => "a11y-text-fixed",
+            Icon::JoinMiter => "a11y-join-miter",
+            Icon::JoinBevel => "a11y-join-bevel",
+            Icon::JoinRound => "a11y-join-round",
         })
     }
 }
@@ -568,6 +580,9 @@ macro_rules! lucide {
 }
 
 lucide!(
+    "a11y-join-miter",
+    "a11y-join-bevel",
+    "a11y-join-round",
     "a11y-align-left",
     "a11y-align-hcenter",
     "a11y-align-right",
@@ -837,7 +852,7 @@ mod tests {
         for i in Icon::ALL {
             assert!(seen.insert(*i), "{i:?} listed twice");
         }
-        assert_eq!(seen.len(), 161);
+        assert_eq!(seen.len(), 164);
     }
 
     #[test]

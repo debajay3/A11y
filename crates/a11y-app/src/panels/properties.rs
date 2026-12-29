@@ -1307,7 +1307,8 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
             section_sep(ui, pane, false);
             let fit = pane.rect(theme::SECTION_TRAILING_X, 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
             title(ui, pane, "Layout", None, false);
-            if !style_lock && fit_containers && sel.iter().any(|id| app.doc.get(*id).is_some_and(|n| !n.children.is_empty())) {
+            // Figma shows "Resize to fit" on every section and frame header.
+            if !style_lock && fit_containers {
                 widgets::record(ui, "layout-fit", fit);
                 if widgets::icon_button(ui, fit, "layout-fit", Icon::ResizeToFit, false, "Resize to fit").clicked() {
                     app.resize_many_to_fit(sel);
