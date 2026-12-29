@@ -932,6 +932,27 @@ fn apply_reference(r: &Node, n: &mut Node, top: bool, values: &BTreeMap<String, 
             }
             continue;
         }
+        // A top instance keeps how it sits in its own parent (absolute position, Fill / Hug /
+        // Fixed): the main's placement in *its* parent says nothing about the instance's.
+        if top && f == OverrideField::Layout {
+            let keep = n.layout_child;
+            copy_field(f, r, n);
+            n.layout_child = keep;
+            continue;
+        }
+        // Filling its auto-layout parent, a top instance keeps the size the layout gave it on
+        // that axis instead of snapping back to the main's.
+        if top && f == OverrideField::Size && (n.layout_child.horizontal == Sizing::Fill || n.layout_child.vertical == Sizing::Fill) {
+            let keep = n.size;
+            copy_field(f, r, n);
+            if n.layout_child.horizontal == Sizing::Fill {
+                n.size.x = keep.x;
+            }
+            if n.layout_child.vertical == Sizing::Fill {
+                n.size.y = keep.y;
+            }
+            continue;
+        }
         copy_field(f, r, n);
     }
     // Fields that are never overridden.

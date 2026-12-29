@@ -1536,3 +1536,87 @@ fn locating_instances_works_like_search_results() {
     s.shell.app.close_find();
     assert!(s.app().find.instances_of.is_none());
 }
+
+#[test]
+fn editing_a_main_keeps_nested_instances_in_their_auto_layout_place() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    let inst = s.by_name("Get started");
+    let parent = s.app().doc.get(inst).unwrap().parent.unwrap();
+    let sib = *s.app().doc.get(parent).unwrap().children.iter().find(|c| **c != inst).unwrap();
+    s.shell.app.selection = vec![sib, inst];
+    s.shell.app.toggle_auto_layout();
+    let row = s.app().doc.get(inst).unwrap().parent.unwrap();
+    if let Some(al) = s.shell.app.doc.nodes.get_mut(&row).unwrap().kind.frame_props_mut().and_then(|f| f.auto_layout.as_mut()) {
+        al.direction = a11y_doc::LayoutDirection::Horizontal;
+        al.padding = [32.0; 4];
+    }
+    // the button first, its sibling after it (like the nav's texts)
+    {
+        let kids = &mut s.shell.app.doc.nodes.get_mut(&row).unwrap().children;
+        kids.sort_by_key(|c| if *c == inst { 0 } else { 1 });
+    }
+    s.shell.app.edit_nodes(&[row], |_| {});
+    s.shell.app.selection = vec![row];
+    s.shell.app.create_single_component();
+    let nav = s.app().selection[0];
+    let outer = s.shell.app.insert_instance(nav, a11y_doc::Vec2::new(0.0, 2000.0)).unwrap();
+    let pos = |s: &Sim, root: NodeId| -> Vec<(f32, f32)> {
+        s.app()
+            .doc
+            .get(root)
+            .unwrap()
+            .children
+            .iter()
+            .map(|c| {
+                let n = s.app().doc.get(*c).unwrap();
+                (n.transform.tx, n.size.x)
+            })
+            .collect()
+    };
+    let before_main = pos(&s, nav);
+    let before_outer = pos(&s, outer);
+    // edit the button's main component (a fill, then its size)
+    s.shell.app.edit_nodes(&[main], |n| n.opacity = 0.9);
+    assert_eq!(pos(&s, nav), before_main, "main nav keeps its layout");
+    assert_eq!(pos(&s, outer), before_outer, "nav instance keeps its layout");
+    let (sz, t) = {
+        let n = s.app().doc.get(main).unwrap();
+        (n.size, n.transform)
+    };
+    let mut tx = crate::edit::Tx::new();
+    crate::ops::apply_resize(&mut s.shell.app.doc, &mut tx.ed, main, a11y_doc::Vec2::new(sz.x + 40.0, sz.y), t, true);
+    s.shell.app.run_tx(tx);
+    for root in [nav, outer] {
+        let mut p = pos(&s, root);
+        p.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        for w in p.windows(2) {
+            assert!(w[1].0 >= w[0].0 + w[0].1 - 0.5, "no overlap after the main grows: {p:?}");
+        }
+    }
+}
+
+#[test]
+fn a_nested_instance_keeps_its_own_place_when_its_main_changes() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    let inst = s.by_name("Get started");
+    let parent = s.app().doc.get(inst).unwrap().parent.unwrap();
+    let sib = *s.app().doc.get(parent).unwrap().children.iter().find(|c| **c != inst).unwrap();
+    s.shell.app.selection = vec![sib, inst];
+    s.shell.app.toggle_auto_layout();
+    let row = s.app().doc.get(inst).unwrap().parent.unwrap();
+    s.shell.app.selection = vec![row];
+    s.shell.app.create_single_component();
+    let nav = s.app().selection[0];
+    let outer = s.shell.app.insert_instance(nav, a11y_doc::Vec2::new(0.0, 2000.0)).unwrap();
+    // the main sits "absolute" in its own parent; its instances must not inherit that
+    s.shell.app.edit_nodes(&[main], |n| {
+        n.layout_child.absolute = true;
+        n.opacity = 0.8;
+    });
+    assert!(!s.app().doc.get(inst).unwrap().layout_child.absolute, "the instance in the nav stays in the flow");
+    let nested = *s.app().doc.get(outer).unwrap().children.iter().find(|c| matches!(s.app().doc.get(**c).unwrap().kind, NodeKind::Instance { .. })).unwrap();
+    assert!(!s.app().doc.get(nested).unwrap().layout_child.absolute, "and in the nav instance too");
+    assert_eq!(s.app().doc.get(inst).unwrap().opacity, 0.8, "the real change still syncs");
+}

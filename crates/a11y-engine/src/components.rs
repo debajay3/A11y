@@ -212,6 +212,7 @@ pub fn with_sync(doc: &mut Document, cmd: Command) -> Command {
     queue.dedup();
     let mut syncs = Vec::new();
     let mut invs = Vec::new();
+    let mut synced: Vec<NodeId> = Vec::new();
     let mut rounds = 0;
     while let Some(o) = queue.pop() {
         rounds += 1;
@@ -224,15 +225,34 @@ pub fn with_sync(doc: &mut Document, cmd: Command) -> Command {
         }
         let mut touched = Vec::new();
         ids_of(doc, &s, &mut touched);
+        let sizes: Vec<(NodeId, Vec2)> =
+            touched.iter().filter_map(|t| doc.get(*t).filter(|n| matches!(n.kind, NodeKind::Instance { .. })).map(|n| (*t, n.size))).collect();
         let Ok(i) = s.clone().apply(doc) else { continue };
         invs.push(i);
         syncs.push(s);
+        // only instances the sync resized need their surroundings reflowed
+        synced.extend(sizes.into_iter().filter(|(t, before)| doc.get(*t).is_some_and(|n| n.size != *before)).map(|(t, _)| t));
         for t in touched {
             if let Some(o2) = owner_of(doc, t) {
                 if o2 != o && !queue.contains(&o2) {
                     queue.push(o2);
                 }
             }
+        }
+    }
+    // A synced instance can change size: the auto layout around it reflows (in the main
+    // that holds it and inside outer instances), in the same undo step, as in Figma.
+    if !synced.is_empty() {
+        synced.sort();
+        synced.dedup();
+        let mut ed = crate::edit::Edit::new();
+        for id in &synced {
+            crate::layout::relayout_around(doc, &mut ed, *id);
+        }
+        let lay = ed.updates(doc);
+        ed.revert(doc);
+        if !lay.is_empty() {
+            syncs.push(Command::Batch(lay));
         }
     }
     for i in invs.into_iter().rev() {

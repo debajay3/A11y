@@ -49,7 +49,7 @@ impl Edit {
     }
 
     /// Update commands for every touched node whose properties changed.
-    fn updates(&self, doc: &Document) -> Vec<Command> {
+    pub(crate) fn updates(&self, doc: &Document) -> Vec<Command> {
         let mut out = Vec::new();
         for (id, old) in &self.before {
             if let Some(cur) = doc.get(*id) {
