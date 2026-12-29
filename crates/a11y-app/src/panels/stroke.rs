@@ -33,7 +33,7 @@ fn supports_sides(n: &Node) -> bool {
 /// Small secondary label of the Position / Weight sub-row.
 fn sub_label(ui: &Ui, pane: &Pane, x: f32, text: &str) {
     let r = pane.rect(x, 0.0, 80.0, 16.0);
-    let font = theme::font_body();
+    let font = theme::font_small_medium();
     widgets::text_on_baseline(ui.painter(), r.left(), widgets::centered_baseline(r, &font), text, font, theme::TEXT_SECONDARY);
 }
 

@@ -778,7 +778,8 @@ fn inspector_edits_only_the_selected_range() {
     s.frame(vec![]);
     assert_eq!(s.app().canvas.text.as_ref().unwrap().range(), 0..5);
     let r = s.field_rect("font-size");
-    s.click(Pos2::new(r.left() + 40.0, r.center().y));
+    // the value sits at the left; the variable button takes the field's right end
+    s.click(Pos2::new(r.left() + 14.0, r.center().y));
     s.type_text("30");
     s.key(Key::Enter);
     let t = text_of(&s, id);
@@ -1374,13 +1375,8 @@ fn layer_sync_name_across_layers_canvas_and_inspector() {
     assert_eq!(s.app().doc.get(id).unwrap().name, "Checkout");
     s.frame(vec![]);
     let count = s.shapes.iter().filter(|item| matches!(&item.shape,egui::Shape::Text(t) if t.galley.text()=="Checkout")).count();
-    assert!(count >= 3, "expected name in Layers, canvas and inspector, got {count}");
-    s.click(s.rect_of("inspector-layer-name").center());
-    s.type_text("Payment");
-    s.key(Key::Enter);
-    assert_eq!(s.app().doc.get(id).unwrap().name, "Payment");
-    s.cmd_key(Key::Z);
-    assert_eq!(s.app().doc.get(id).unwrap().name, "Checkout");
+    // Figma UI3: the inspector header shows the layer type, the name lives in Layers and on canvas
+    assert!(count >= 2, "expected name in Layers and on canvas, got {count}");
     s.cmd_key(Key::R);
     s.frame(vec![]);
     assert_eq!(s.app().layers.renaming, Some(id));

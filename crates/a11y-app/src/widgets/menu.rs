@@ -445,7 +445,8 @@ pub fn dropdown(ui: &mut Ui, rect: Rect, key: impl crate::widgets::Key, label: &
     if r.hovered() || open {
         p.rect_stroke(rect, theme::cr(theme::RADIUS_MEDIUM), Stroke::new(1.0, if open { theme::BORDER_SELECTED } else { theme::BORDER }), StrokeKind::Inside);
     }
-    let font = theme::font_menu();
+    // Field text size, as in Figma's inspector dropdowns ("Inside", "Regular").
+    let font = theme::font_body();
     let shown = elide(p, label, &font, rect.width() - 28.0);
     p.text(Pos2::new(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, shown, font, theme::TEXT);
     icons::paint(p, Icon::ChevronDown, Pos2::new(rect.right() - 12.0, rect.center().y), 12.0, theme::ICON_SECONDARY);

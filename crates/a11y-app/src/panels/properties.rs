@@ -177,6 +177,28 @@ pub(crate) fn segmented(ui: &mut Ui, pane: &Pane, x: f32, key: &str, items: &[Ic
 pub(crate) fn segmented_w(ui: &mut Ui, pane: &Pane, x: f32, seg_w: f32, key: &str, items: &[Icon], selected: Option<usize>) -> Option<usize> {
     let mut out = None;
     let n = items.len();
+    if let Some(cur) = selected {
+        // A choice (Flow, text alignment, resizing): Figma UI3 draws one track with the picked
+        // segment as a darker, outlined thumb.
+        let track = pane.rect(x, 0.0, seg_w * n as f32, theme::FIELD_HEIGHT);
+        ui.painter().rect_filled(track, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
+        for (i, icon) in items.iter().enumerate() {
+            let r = pane.rect(x + i as f32 * seg_w, 0.0, seg_w, theme::FIELD_HEIGHT);
+            let resp = ui.interact(r, ui.id().with(("seg", key, i)), Sense::click());
+            let on = cur == i;
+            if on {
+                let thumb = r.shrink(1.0);
+                ui.painter().rect_filled(thumb, theme::cr(theme::RADIUS_MEDIUM), theme::BG);
+                ui.painter().rect_stroke(thumb, theme::cr(theme::RADIUS_MEDIUM), Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
+            }
+            let col = if on || resp.hovered() { theme::ICON } else { theme::ICON_SECONDARY };
+            icons::paint(ui.painter(), *icon, r.center(), 16.0, col);
+            if resp.clicked() {
+                out = Some(i);
+            }
+        }
+        return out;
+    }
     for (i, icon) in items.iter().enumerate() {
         let r = pane.rect(x + i as f32 * seg_w, 0.0, seg_w, theme::FIELD_HEIGHT);
         let radius = match (i == 0, i + 1 == n) {
@@ -212,9 +234,11 @@ pub(crate) fn checkbox(ui: &mut Ui, pane: &mut Pane, key: &str, label: &str, val
     let resp = ui.interact(r, ui.id().with(("chk", key)), Sense::click());
     let b = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 7.0), Vec2::splat(14.0));
     let p = ui.painter();
+    // Figma UI3: a neutral box (no blue fill) with a white tick when checked.
     if value {
-        p.rect_filled(b, theme::cr(theme::RADIUS_SMALL), theme::BG_BRAND);
-        icons::paint(p, Icon::Check, b.center(), 12.0, theme::TEXT);
+        p.rect_filled(b, theme::cr(theme::RADIUS_SMALL), theme::BG_SECONDARY);
+        p.rect_stroke(b, theme::cr(theme::RADIUS_SMALL), Stroke::new(1.0, theme::TEXT_TERTIARY), StrokeKind::Inside);
+        icons::paint(p, Icon::Check, b.center(), 11.0, theme::TEXT);
     } else {
         p.rect_stroke(b, theme::cr(theme::RADIUS_SMALL), Stroke::new(1.0, theme::TEXT_TERTIARY), StrokeKind::Inside);
     }
@@ -286,7 +310,7 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
 // ---------------------------------------------------------------- no selection
 /// Page background row: swatch, hex and opacity in one 184x24 field group plus a visibility toggle.
 fn page_section(app: &mut App, ui: &mut Ui, pane: &mut Pane) {
-    let settings = title(ui, pane, "Page", Some(Icon::Opacity), false);
+    let settings = title(ui, pane, "Page", Some(Icon::Blend), false);
     let bg = match app.doc.get(app.page).map(|n| &n.kind) {
         Some(NodeKind::Page { background }) => *background,
         _ => Color::WHITE,
@@ -534,7 +558,8 @@ fn library_styles_list(app: &mut App, ui: &mut Ui, pane: &mut Pane, target: &[No
 fn selection_colors_section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     let cols = crate::styles::selection_colors(&app.doc, sel);
     let nested = sel.iter().any(|s| app.doc.get(*s).map(|n| !n.children.is_empty()).unwrap_or(false));
-    if cols.is_empty() || !(cols.len() >= 2 || sel.len() > 1 || nested) {
+    // Figma: only for several layers or layers with content, not one plain layer's own colours.
+    if cols.is_empty() || !(sel.len() > 1 || nested) {
         return;
     }
     section_sep(ui, pane, false);
@@ -817,7 +842,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     let is_line = all(|n| matches!(n.kind, NodeKind::Line));
     let fit_containers = all(|n| matches!(n.kind, NodeKind::Section) || n.kind.frame_props().is_some());
     let has_section = sel.iter().any(|id| app.doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Section)));
-    let has_radius = all(|n| matches!(n.kind, NodeKind::Rectangle) || n.kind.frame_props().is_some());
+    let has_radius = all(|n| matches!(n.kind, NodeKind::Rectangle | NodeKind::Section) || n.kind.frame_props().is_some());
     let fillable = all(|n| !matches!(n.kind, NodeKind::Line | NodeKind::Text(_)));
     let uniform_fills = !multi || sel.iter().all(|id| app.doc.get(*id).is_some_and(|n| n.fills == n0.fills));
     let uniform_stroke = !multi || sel.iter().all(|id| app.doc.get(*id).is_some_and(|n| n.stroke == n0.stroke));
@@ -933,16 +958,29 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         let comp = super::layers::is_component_like(&n0);
         if is_frameish && !comp && !inner_lock {
             // Figma shows the layer type here ("Frame ⌄"): switch between Frame, Group and Section.
+            // Figma UI3: the header is only the type switcher; layers are renamed in the
+            // Layers panel.
             kind_switcher(app, ui, name_r, sel[0], &n0);
-            pane.y += theme::FIELD_HEIGHT + 4.;
-            let nr = pane.rect(theme::SECTION_CONTENT_X, 0., theme::SECTION_CONTENT_W + 24., theme::FIELD_HEIGHT);
-            widgets::record(ui, "inspector-layer-name", nr);
-            field::field_bg(ui, nr, id);
-            if !editable_name {
-                widgets::field_text(ui.painter(), nr, 8., 8., &n0.name, theme::font_body(), theme::TEXT_SECONDARY);
-            } else if let Some(name) = field::edit_text(ui, nr, id, &n0.name, theme::font_body(), theme::TEXT, 8.) {
-                app.rename(sel[0], &name);
-            }
+        } else if !comp {
+            // Figma UI3: other layers show their type ("Text", "Image", "Rectangle") as the
+            // header title, on one line.
+            let label = if super::layers::is_image(&n0) {
+                "Image"
+            } else if matches!(n0.kind, NodeKind::BooleanOp(_)) {
+                "Boolean"
+            } else {
+                n0.kind.default_name()
+            };
+            let tx = theme::SECTION_CONTENT_X - (theme::RIGHT_NAME_FIELD_X - 1.0);
+            ui.painter().text(
+                Pos2::new(name_r.left() + tx, name_r.center().y),
+                Align2::LEFT_CENTER,
+                crate::i18n::tr(label),
+                theme::font_large_strong(),
+                theme::TEXT,
+            );
+            widgets::record(ui, "inspector-layer-name", name_r);
+            let _ = editable_name;
         } else {
             let color = if comp { theme::TEXT_COMPONENT } else { theme::TEXT };
             let label = if super::layers::is_image(&n0) {
@@ -1056,7 +1094,8 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         }
         pane.y += 4.0;
     }
-    pane.y += theme::FIELD_HEIGHT + 8.0;
+    // Figma: 47px from the tabs' divider to the header's.
+    pane.y += theme::FIELD_HEIGHT + 11.0;
     // A main component's Properties sit in the header block, as in Figma.
     if !is_main && !is_inst {
         section_sep(ui, pane, false);
@@ -1132,7 +1171,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
             constraints_ui(app, ui, pane, sel, &n0);
         }
         if has_section {
-            pane.y += 4.0;
+            pane.y += theme::SECTION_BOTTOM_PAD;
             return;
         }
         sublabel(ui, pane, "Rotation");
@@ -1247,6 +1286,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
                 spacing_ui(app, ui, pane, &n0.children.clone(), Some(sel[0]));
             }
             let clip = n0.kind.frame_props().map(|f| f.clips_content).unwrap_or(false);
+            pane.y += 4.0; // Figma: 8px between the last field row and the checkbox
             if let Some(v) = checkbox(ui, pane, "clip", "Clip content", clip) {
                 app.edit_nodes(sel, |n| {
                     if let Some(f) = n.kind.frame_props_mut() {
@@ -1273,8 +1313,13 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
                     app.resize_many_to_fit(sel);
                 }
             }
-            if parent_al || (is_text && !multi) {
+            if parent_al {
                 al_resizing_ui(app, ui, pane, sel, &n0);
+            } else if let (true, false, NodeKind::Text(t)) = (is_text, multi, &n0.kind) {
+                // Figma: text gets "Resizing" (auto width / auto height / fixed) over its
+                // dimensions.
+                text_resizing_ui(app, ui, pane, sel, t.auto_resize);
+                dimensions_ui(app, ui, pane, sel, is_line);
             } else {
                 dimensions_ui(app, ui, pane, sel, is_line);
             }
@@ -1292,12 +1337,6 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         }
         if !inner_lock && !style_lock {
             geometry_section(app, ui, pane, &n0, sel);
-        }
-        if let (true, NodeKind::Text(t)) = (is_text, &n0.kind) {
-            section_sep(ui, pane, false);
-            title(ui, pane, "Typography", None, false);
-            super::typography::section(app, ui, pane, sel, t);
-            pane.y += theme::SECTION_BOTTOM_PAD;
         }
 
         // ---- Appearance (Figma): visibility and blend mode in the title, captioned Opacity and
@@ -1323,7 +1362,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
             super::components::apply_prop_button(app, ui, link, sel[0], OverrideField::Visible);
         }
 
-        if has_radius {
+        if has_radius || is_text {
             // Second caption on the same line as "Opacity", over the radius column.
             let r = pane.rect(theme::FIELD_COL_X[1], 0.0, theme::SECTION_CONTENT_W, theme::SUBLABEL_HEIGHT);
             ui.painter().text(
@@ -1343,6 +1382,14 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         }
         let corners_id = ui.id().with("appearance-corners-open");
         let corners_open = ui.data(|d| d.get_temp::<bool>(corners_id)).unwrap_or(false);
+        if is_text && !has_radius {
+            // Figma shows text's corner radius greyed out: text has no corners.
+            let rad_r = pane.col(1, 0.0);
+            let p = ui.painter();
+            p.rect_filled(rad_r, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY.gamma_multiply(0.6));
+            icons::paint(p, Icon::Radius, Pos2::new(rad_r.left() + 14.0, rad_r.center().y), 12.0, theme::TEXT_TERTIARY);
+            p.text(Pos2::new(rad_r.left() + 24.0, rad_r.center().y), Align2::LEFT_CENTER, "0", theme::font_body(), theme::TEXT_TERTIARY);
+        }
         if has_radius {
             let rad = common(app, sel, |n| n.corner_radii).filter(|r| r.iter().all(|v| *v == r[0])).map(|r| r[0]);
             let rad_r = pane.col(1, 0.0);
@@ -1379,11 +1426,22 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         }
         pane.y += theme::SECTION_BOTTOM_PAD;
 
+        // ---- Typography: after Appearance, as in Figma UI3.
+        if let (true, NodeKind::Text(t)) = (is_text, &n0.kind) {
+            section_sep(ui, pane, false);
+            title(ui, pane, "Typography", None, false);
+            super::typography::section(app, ui, pane, sel, t);
+            pane.y += theme::SECTION_BOTTOM_PAD;
+        }
+
         // ---- Fill
         if is_text {
             // Text colour lives in the text style, not in `Node::fills`.
             section_sep(ui, pane, false);
-            title(ui, pane, "Fill", None, false);
+            // Same header as other fills (styles and "+"), as in Figma.
+            if paint_title(app, ui, pane, sel, "Fill", false, false) {
+                super::typography::add_fill(app, sel);
+            }
             super::typography::fill_section(app, ui, pane, sel);
         } else if fillable && !uniform_fills {
             mixed_row(ui, pane, "Fill");
@@ -1394,12 +1452,6 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
                 app.edit_nodes(sel, |n| n.fills.push(paint.clone()));
             }
             paint_rows(app, ui, pane, sel, &n0.fills, false);
-            if !n0.fills.is_empty() && is_frame && !multi && !matches!(n0.kind, NodeKind::ComponentSet(_)) {
-                // Figma: a frame's fill can be left out of exports.
-                if let Some(v) = checkbox(ui, pane, "fill-in-export", "Show in exports", !n0.fill_hidden_in_export) {
-                    app.edit_nodes(sel, |n| n.fill_hidden_in_export = !v);
-                }
-            }
             if !n0.fills.is_empty() {
                 // 16px under the last row (8 of it came with the row).
                 pane.y += 8.0;
@@ -1811,6 +1863,33 @@ fn al_resizing_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], n
     min_max_rows(app, ui, pane, sel, n0);
 }
 
+/// Text "Resizing": auto width, auto height or fixed size, as one segmented control across
+/// both field columns (Figma).
+fn text_resizing_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], cur: TextAutoResize) {
+    sublabel(ui, pane, "Resizing");
+    let seg_w = theme::SECTION_CONTENT_W / 3.0;
+    let i = match cur {
+        TextAutoResize::WidthAndHeight => 0,
+        TextAutoResize::Height => 1,
+        _ => 2,
+    };
+    for (k, tip) in ["text-resize:auto-width", "text-resize:auto-height", "text-resize:fixed"].iter().enumerate() {
+        widgets::record(ui, tip, pane.rect(theme::SECTION_CONTENT_X + k as f32 * seg_w, 0.0, seg_w, theme::FIELD_HEIGHT));
+    }
+    if let Some(k) =
+        segmented_w(ui, pane, theme::SECTION_CONTENT_X, seg_w, "text-resize", &[Icon::TextAutoWidth, Icon::TextAutoHeight, Icon::TextFixed], Some(i))
+    {
+        let mode = [TextAutoResize::WidthAndHeight, TextAutoResize::Height, TextAutoResize::None][k];
+        app.edit_nodes(sel, |n| {
+            if let NodeKind::Text(t) = &mut n.kind {
+                t.auto_resize = mode;
+                n.size = crate::layout::fit_text(t, n.size);
+            }
+        });
+    }
+    row_end(pane);
+}
+
 /// Min / max width and height fields, shown once one is set (Figma).
 fn min_max_rows(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], n0: &Node) {
     let lc = n0.layout_child;
@@ -2098,9 +2177,9 @@ fn edit_paint_list(app: &mut App, sel: &[NodeId], stroke: bool, f: impl Fn(&mut 
 }
 
 /// Width of the swatch + hex + opacity field group of a paint row (the eye and minus follow it).
-const PAINT_GROUP_W: f32 = 159.0;
+pub(crate) const PAINT_GROUP_W: f32 = 159.0;
 /// x of the divider between the hex and opacity cells, from the group's left edge.
-const PAINT_DIVIDER_X: f32 = 104.0;
+pub(crate) const PAINT_DIVIDER_X: f32 = 104.0;
 
 pub(crate) fn paint_rows(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], paints: &[Paint], stroke: bool) {
     let linked: Option<String> = sel

@@ -431,7 +431,7 @@ fn derived_shape(doc: &Document, n: &Node, tol: f32) -> Option<Shape> {
     let (w, h) = (n.size.x, n.size.y);
     match &n.kind {
         NodeKind::Frame(_) | NodeKind::Component(_) | NodeKind::ComponentSet(_) | NodeKind::Instance { .. } | NodeKind::Section | NodeKind::Rectangle => {
-            let radii = if matches!(n.kind, NodeKind::Section) { [0.0; 4] } else { n.corner_radii };
+            let radii = n.corner_radii;
             let mut s = Shape::single(smooth_rounded_rect(w, h, radii, n.corner_smoothing)?, sk::FillRule::Winding, true);
             s.is_rect = true;
             Some(s)
