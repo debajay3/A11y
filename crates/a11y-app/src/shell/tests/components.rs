@@ -1620,3 +1620,32 @@ fn a_nested_instance_keeps_its_own_place_when_its_main_changes() {
     assert!(!s.app().doc.get(nested).unwrap().layout_child.absolute, "and in the nav instance too");
     assert_eq!(s.app().doc.get(inst).unwrap().opacity, 0.8, "the real change still syncs");
 }
+
+#[test]
+fn an_icon_used_inside_another_component_cannot_be_deleted() {
+    let mut s = Sim::new();
+    // an icon component of its own
+    let hero = s.by_name("Hero");
+    s.shell.app.selection = vec![hero];
+    s.shell.app.create_single_component();
+    let icon = s.app().selection[0];
+    // used only inside another main component (next to its text)
+    let button = s.by_name("Primary button");
+    let cmd = a11y_doc::create_instance(&mut s.shell.app.doc, icon, button, a11y_doc::Vec2::new(0.0, 0.0));
+    let mut tx = crate::edit::Tx::new();
+    tx.trusted = true;
+    tx.cmd(&mut s.shell.app.doc, cmd).unwrap();
+    s.shell.app.run_tx(tx);
+    assert!(a11y_doc::usage_count(&s.app().doc, icon) > 0);
+    s.shell.app.selection = vec![icon];
+    s.shell.app.delete_selection();
+    assert!(s.app().doc.get(icon).is_some(), "the icon stays");
+    let t = s.app().toast.as_ref().expect("a toast explains why");
+    assert!(t.text.contains("used"), "{}", t.text);
+    assert_eq!(t.action, Some(crate::app::ToastAction::ShowInstances(icon)), "with a CTA to locate the instances");
+    // the CTA lists them like search results
+    s.frame(vec![]);
+    s.click(s.rect_of("toast-action").center());
+    assert_eq!(s.app().find.instances_of, Some(icon));
+    assert!(!s.app().find.results.is_empty());
+}
