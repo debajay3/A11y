@@ -63,6 +63,9 @@ pub struct FindState {
     pub scroll: f32,
     /// The result the list was last scrolled to.
     pub scrolled_to: Option<usize>,
+    /// Locating the instances of this main component (or set): the results are its instances
+    /// on every page instead of text matches, stepped through like search results.
+    pub instances_of: Option<NodeId>,
     /// Inputs of the last search, and when it ran.
     ran: Option<(String, FindOptions, SearchIn, NodeId, Vec<NodeId>)>,
     ran_at: f64,
@@ -100,6 +103,27 @@ impl App {
     pub fn close_find(&mut self) {
         self.find.open = false;
         self.find.focus = false;
+        self.find.instances_of = None;
+    }
+
+    /// Locates the instances of a main component (or set) the way search results work: the
+    /// Find panel lists them by page, the first is selected and zoomed to, and Enter / the
+    /// arrows step through the rest.
+    pub fn locate_instances(&mut self, main: NodeId) {
+        if self.instances_by_page(main).is_empty() {
+            self.show_toast("No instances of this component", false);
+            return;
+        }
+        self.open_find();
+        self.find.focus = false;
+        self.find.query.clear();
+        self.find.show_replace = false;
+        self.find.search_in = SearchIn::AllPages;
+        self.find.instances_of = Some(main);
+        self.find.current = None;
+        self.find.scroll = 0.0;
+        self.find_refresh(true);
+        self.find_goto(0);
     }
 
     /// Cycles the search scope; "Selection" freezes the currently selected layers.
@@ -125,6 +149,21 @@ impl App {
             return;
         }
         let keep = self.find.current.and_then(|i| self.find.key_of(i));
+        if let Some(main) = self.find.instances_of.filter(|m| self.doc.get(*m).is_some()) {
+            self.find.results = self
+                .instances_by_page(main)
+                .into_iter()
+                .flat_map(|(_, list)| list)
+                .map(|node| Match { node, field: MatchField::Name, range: 0..0, groups: None })
+                .collect();
+            self.find.error = None;
+            self.find.current =
+                keep.and_then(|k| self.find.results.iter().position(|m| m.node == k.0)).or(self.find.current.filter(|i| *i < self.find.results.len()));
+            self.find.ran = Some(inputs);
+            self.find.ran_at = self.now;
+            return;
+        }
+        self.find.instances_of = None;
         let (results, error) = match Matcher::new(&self.find.query, self.find.opts) {
             Ok(m) => (find::find_with(&self.doc, &doc_scope(self), &m), None),
             Err(e) => (Vec::new(), (!e.is_empty()).then_some(e)),

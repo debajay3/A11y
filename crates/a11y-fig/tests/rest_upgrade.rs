@@ -142,5 +142,10 @@ fn grids_and_invisible_grids() {
     assert!(matches!(f.grids[0], LayoutGrid::Columns { count: 4, gutter, offset, .. } if gutter == 8.0 && offset == 2.0));
     let hidden = r#"{"document":{"type":"DOCUMENT","children":[{"type":"CANVAS","children":[{"type":"FRAME","layoutGrids":[{"pattern":"GRID","sectionSize":8,"visible":false}]}]}]}}"#;
     let d = import_rest_json(hidden).unwrap();
-    assert!(d.nodes.values().find_map(|n| n.kind.frame_props()).unwrap().grids.is_empty());
+    let g = &d.nodes.values().find_map(|n| n.kind.frame_props()).unwrap().grids;
+    assert_eq!(g.len(), 1, "an invisible grid is kept, hidden (the Layout guide eye)");
+    assert!(!g[0].visible());
+    // and exports as invisible again
+    let again = import_rest_json(&export_rest_json(&d).to_string()).unwrap();
+    assert!(!again.nodes.values().find_map(|n| n.kind.frame_props()).unwrap().grids[0].visible());
 }

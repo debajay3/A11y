@@ -85,14 +85,40 @@ impl App {
     }
 
     /// Ctrl+Alt+K: turns the selection into main components.
+    /// "Component N" with N one above the highest number already used in the file.
+    pub fn next_component_name(&self) -> String {
+        let n = self
+            .doc
+            .nodes
+            .values()
+            .filter(|n| matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_)))
+            .filter_map(|n| n.name.strip_prefix("Component ").and_then(|v| v.trim().parse::<u32>().ok()))
+            .max()
+            .unwrap_or(0);
+        format!("Component {}", n + 1)
+    }
+
     pub fn create_component(&mut self) {
         let tops = self.top_selection();
         let mut tx = Tx::new();
         let mut made = Vec::new();
         for id in tops {
-            let cmd = create_component(&mut self.doc, id);
+            // Layers still carrying their automatic name ("Frame 3", "Rectangle") become
+            // "Component N", counting up through the file; names someone typed are kept.
+            let auto = self.doc.get(id).is_some_and(|n| is_auto_name(&n.name));
+            // Figma: "Create component" on an instance nests it in a new component.
+            let is_inst = self.doc.get(id).is_some_and(|n| matches!(n.kind, NodeKind::Instance { .. }));
+            let cmd = if is_inst { wrap_in_component(&mut self.doc, id) } else { create_component(&mut self.doc, id) };
             if self.push_cmd(&mut tx, cmd) {
                 made.push(id);
+                if auto {
+                    let name = self.next_component_name();
+                    if let Some(c) = self.component_for(id) {
+                        if let Some(n) = tx.ed.node(&mut self.doc, c) {
+                            n.name = name;
+                        }
+                    }
+                }
             }
         }
         if made.is_empty() {
@@ -122,8 +148,9 @@ impl App {
             tx.cancel(&mut self.doc);
             return;
         };
+        let name = self.next_component_name();
         if let Some(n) = tx.ed.node(&mut self.doc, frame) {
-            n.name = "Component 1".into();
+            n.name = name;
         }
         let cmd = create_component(&mut self.doc, frame);
         if !self.push_cmd(&mut tx, cmd) {
@@ -184,12 +211,23 @@ impl App {
             tx.cancel(&mut self.doc);
             return;
         }
+        // Figma: a set that would get an automatic name ("Frame 8") is named "Component N".
+        let auto = |n: &str| is_auto_name(n) || n.strip_prefix("Component ").is_some_and(|v| v.trim().parse::<u32>().is_ok());
+        let set_name = self.next_component_name();
         let cmd = combine_as_variants(&mut self.doc, &comps);
         if !self.push_cmd(&mut tx, cmd) {
             tx.cancel(&mut self.doc);
             return;
         }
         let set = comps.first().and_then(|c| self.doc.get(*c)).and_then(|n| n.parent);
+        if let Some(set) = set {
+            let rename = self.doc.get(set).is_some_and(|n| auto(&n.name) || n.name == "Component set");
+            if rename {
+                if let Some(n) = tx.ed.node(&mut self.doc, set) {
+                    n.name = set_name;
+                }
+            }
+        }
         self.run_tx(tx);
         if let Some(set) = set {
             self.selection = vec![set];
@@ -328,6 +366,9 @@ impl App {
         }
         if self.push_cmd(&mut tx, cmd) {
             self.refit_texts(&mut tx, inst);
+            // A new variant can have another size: the auto layout around it (also inside an
+            // outer instance) reflows, as in Figma.
+            layout::relayout_around(&mut self.doc, &mut tx.ed, inst);
             self.run_tx(tx);
         }
     }
@@ -341,6 +382,8 @@ impl App {
             return;
         }
         if self.push_cmd(&mut tx, cmd) {
+            self.refit_texts(&mut tx, inst);
+            layout::relayout_around(&mut self.doc, &mut tx.ed, inst);
             self.run_tx(tx);
         }
     }
@@ -358,6 +401,7 @@ impl App {
             let roots = self.selected_instances();
             for r in roots {
                 self.refit_texts(&mut tx, r);
+                layout::relayout_around(&mut self.doc, &mut tx.ed, r);
             }
             self.run_tx(tx);
         }
@@ -830,4 +874,29 @@ impl App {
         }
         out
     }
+}
+
+/// Whether `name` is still a layer's automatic name: a kind name, optionally numbered
+/// ("Frame", "Frame 12", "Rectangle 3", "Group 2").
+pub fn is_auto_name(name: &str) -> bool {
+    const KINDS: [&str; 16] = [
+        "Frame",
+        "Group",
+        "Rectangle",
+        "Ellipse",
+        "Line",
+        "Arrow",
+        "Polygon",
+        "Star",
+        "Vector",
+        "Image",
+        "Text",
+        "Section",
+        "Boolean",
+        "Union",
+        "Instance",
+        "Slot",
+    ];
+    let base = name.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
+    KINDS.contains(&base)
 }

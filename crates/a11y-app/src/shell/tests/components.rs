@@ -515,11 +515,13 @@ fn context_menu_detaches_and_combines() {
     let at = s.app().ui.ctx_menu.expect("menu opens at the pointer");
     let labels = crate::panels::context::labels(s.app());
     let idx = labels.iter().position(|l| l == "Detach instance").unwrap();
-    assert!(labels.contains(&"Combine as variants".to_string()) && labels.contains(&"Create component".to_string()));
-    // Items are 24px tall with a 17px separator block after "Add auto layout" (index 4).
-    let sep = if idx > 4 { crate::widgets::menu::SEP_H } else { 0.0 };
-    let y = at.y + theme::MENU_PADDING + idx as f32 * theme::MENU_ITEM_HEIGHT + sep + theme::MENU_ITEM_HEIGHT / 2.0;
-    s.click(Pos2::new(at.x + 60.0, y));
+    // Figma: an instance offers its own actions instead of "Create component".
+    assert!(labels.contains(&"Go to main component".to_string()) && !labels.contains(&"Create component".to_string()));
+    assert!(labels.contains(&"Paste to replace".to_string()) && labels.contains(&"Bring forward".to_string()));
+    let _ = (at, idx);
+    // the menu may shift to stay on screen: click the row where it was drawn
+    let row = s.rect_of("menu-item-Detach instance");
+    s.click(row.center());
     assert!(s.app().ui.ctx_menu.is_none());
     assert!(matches!(s.app().doc.get(inst).unwrap().kind, NodeKind::Frame(_)));
 }
@@ -567,14 +569,18 @@ fn clicks_select_layer_by_layer_like_figma() {
     let (inner, dot) = nested_card(&mut s);
     // Welcome is at (120, 120): Dot covers (154, 550) to (194, 590) on the page.
     let on_dot = s.screen(170.0, 570.0);
+    let welcome = s.by_name("Welcome");
     s.click(on_dot);
-    assert_eq!(s.app().selection, vec![inner], "a click inside a nested frame selects the frame");
+    assert_eq!(s.app().selection, vec![welcome], "a click picks the top-level frame first, never the frame inside it");
+    s.click(on_dot);
+    s.click(on_dot);
+    assert_eq!(s.app().selection, vec![inner], "a double-click goes one level in");
+    s.t += 1.0; // a pause, so the next two clicks are a fresh double-click
+    s.click(on_dot);
+    s.click(on_dot);
+    assert_eq!(s.app().selection, vec![dot], "and one more level");
+    // Once inside, a sibling of the selection is one click away.
     s.shell.app.selection = vec![inner];
-    s.click(on_dot);
-    s.click(on_dot);
-    assert_eq!(s.app().selection, vec![dot], "a double-click goes one level in");
-    // Direct children of a top-level frame stay one click away.
-    s.shell.app.selection.clear();
     let hero = s.by_name("Hero");
     let on_hero = s.screen(300.0, 180.0);
     s.click(on_hero);
@@ -1289,14 +1295,13 @@ fn a_blocked_delete_offers_to_show_the_instances() {
     assert!(s.app().doc.get(main).is_some(), "the used main stays");
     let action = s.app().toast.as_ref().and_then(|t| t.action);
     assert_eq!(action, Some(crate::app::ToastAction::ShowInstances(main)));
-    // The toast button selects every instance (on its page) and zooms to them.
+    // The toast button lists the instances like search results and shows the first.
     s.frame(vec![]);
     s.click(s.rect_of("toast-action").center());
-    let mut sel = s.app().selection.clone();
-    sel.sort();
-    let mut want: Vec<NodeId> = uses.into_iter().filter(|i| s.app().doc.page_of(*i) == Some(s.app().page)).collect();
-    want.sort();
-    assert_eq!(sel, want);
+    assert_eq!(s.app().find.instances_of, Some(main));
+    assert_eq!(s.app().find.results.len(), uses.len());
+    assert_eq!(s.app().selection.len(), 1);
+    assert!(uses.contains(&s.app().selection[0]));
 }
 
 #[test]
@@ -1367,4 +1372,335 @@ fn blocked_cut_cannot_duplicate_a_used_main_on_paste() {
     s.shell.app.selection.clear();
     s.shell.app.paste(clip.as_deref());
     assert_eq!(count(&s), before, "blocked cut incorrectly pastes a second independent main");
+}
+
+#[test]
+fn create_component_names_count_up_and_instances_nest() {
+    let mut s = Sim::new();
+    // automatic names become "Component N", one above the highest in the file
+    let a = s.by_name("Welcome");
+    s.shell.app.doc.nodes.get_mut(&a).unwrap().name = "Frame 7".into();
+    let first = s.app().next_component_name();
+    s.shell.app.selection = vec![a];
+    s.shell.app.create_single_component();
+    let ca = s.app().selection[0];
+    assert_eq!(s.app().doc.get(ca).unwrap().name, first);
+    let n: u32 = first.trim_start_matches("Component ").parse().unwrap();
+    assert_eq!(s.app().next_component_name(), format!("Component {}", n + 1));
+    // a typed name is kept
+    let hero = s.by_name("Hero");
+    s.shell.app.selection = vec![hero];
+    s.shell.app.create_single_component();
+    let ch = s.app().selection[0];
+    assert_eq!(s.app().doc.get(ch).unwrap().name, "Hero");
+    // Figma: an instance is wrapped in the new component and stays an instance (nested)
+    let inst = s.by_name("Get started");
+    s.shell.app.selection = vec![inst];
+    s.shell.app.create_single_component();
+    let wrap = s.app().selection[0];
+    assert!(matches!(s.app().doc.get(wrap).unwrap().kind, NodeKind::Component(_)));
+    assert!(matches!(s.app().doc.get(inst).unwrap().kind, NodeKind::Instance { .. }), "still an instance");
+    assert_eq!(s.app().doc.get(inst).unwrap().parent, Some(wrap));
+}
+
+#[test]
+fn auto_layout_fill_hug_fixed_follow_figma() {
+    use a11y_doc::{LayoutDirection, Sizing};
+    let mut s = Sim::new();
+    let welcome = s.by_name("Welcome");
+    let kids: Vec<_> = s.app().doc.get(welcome).unwrap().children.iter().take(2).copied().collect();
+    assert_eq!(kids.len(), 2);
+    s.shell.app.selection = kids.clone();
+    s.shell.app.toggle_auto_layout();
+    let g = s.app().doc.get(kids[0]).unwrap().parent.unwrap();
+    let al = |s: &Sim| s.app().doc.get(g).unwrap().kind.frame_props().unwrap().auto_layout.unwrap();
+    let horizontal_primary = al(&s).direction == LayoutDirection::Horizontal;
+    let hsizing = |s: &Sim| if horizontal_primary { al(s).primary_sizing } else { al(s).counter_sizing };
+    let vsizing = |s: &Sim| if horizontal_primary { al(s).counter_sizing } else { al(s).primary_sizing };
+    assert_eq!(hsizing(&s), Sizing::Hug);
+    // a child filling the width turns the hugging parent Fixed on that axis
+    crate::panels::properties::set_sizing(&mut s.shell.app, &[kids[0]], true, Sizing::Fill);
+    assert_eq!(s.app().doc.get(kids[0]).unwrap().layout_child.horizontal, Sizing::Fill);
+    assert_eq!(hsizing(&s), Sizing::Fixed);
+    // hugging again turns that Fill child Fixed
+    crate::panels::properties::set_sizing(&mut s.shell.app, &[g], true, Sizing::Hug);
+    assert_eq!(hsizing(&s), Sizing::Hug);
+    assert_eq!(s.app().doc.get(kids[0]).unwrap().layout_child.horizontal, Sizing::Fixed);
+    // resizing a hugging frame by hand makes it Fixed
+    assert_eq!(vsizing(&s), Sizing::Hug);
+    let (size, t) = {
+        let n = s.app().doc.get(g).unwrap();
+        (n.size, n.transform)
+    };
+    let mut tx = crate::edit::Tx::new();
+    crate::ops::apply_resize(&mut s.shell.app.doc, &mut tx.ed, g, a11y_doc::Vec2::new(size.x, size.y + 40.0), t, true);
+    s.shell.app.run_tx(tx);
+    assert_eq!(vsizing(&s), Sizing::Fixed);
+    assert_eq!(hsizing(&s), Sizing::Hug, "the other axis keeps hugging");
+}
+
+#[test]
+fn switching_a_variant_reflows_its_auto_layout_parent() {
+    let mut s = Sim::new();
+    let (set, primary) = button_set(&mut s);
+    let other = *s.app().doc.get(set).unwrap().children.iter().find(|c| **c != primary).unwrap();
+    // the other variant is "Secondary" and wider
+    s.shell.app.set_variant_value_of(other, "Property 1", "Secondary");
+    let w0 = s.app().doc.get(primary).unwrap().size.x;
+    s.shell.app.doc.nodes.get_mut(&other).unwrap().size.x = w0 + 80.0;
+    let inst = s.by_name("Get started");
+    let parent = s.app().doc.get(inst).unwrap().parent.unwrap();
+    let sib = *s.app().doc.get(parent).unwrap().children.iter().find(|c| **c != inst).unwrap();
+    s.shell.app.selection = vec![inst, sib];
+    s.shell.app.toggle_auto_layout();
+    let row = s.app().doc.get(inst).unwrap().parent.unwrap();
+    if let Some(al) = s.shell.app.doc.nodes.get_mut(&row).unwrap().kind.frame_props_mut().and_then(|f| f.auto_layout.as_mut()) {
+        al.direction = a11y_doc::LayoutDirection::Horizontal;
+    }
+    s.shell.app.edit_nodes(&[row], |_| {});
+    // the row is itself a main component (a nav bar holding the button), as in the report
+    s.shell.app.selection = vec![row];
+    s.shell.app.create_single_component();
+    let defs = a11y_doc::prop_defs(&s.app().doc, primary);
+    let def = defs.iter().find(|d| matches!(d.kind, a11y_doc::PropKind::Variant { .. })).expect("variant property").clone();
+    let a11y_doc::PropKind::Variant { options } = &def.kind else { unreachable!() };
+    let other_name = s.app().doc.get(other).unwrap().name.clone();
+    let other_value = a11y_doc::parse_variant_name(&other_name).into_iter().find(|(k, _)| *k == def.name).map(|(_, v)| v).unwrap_or_else(|| options[1].clone());
+    s.shell.app.set_instance_prop(inst, &def.name, Some(a11y_doc::PropValue::Variant(other_value)));
+    let doc = &s.app().doc;
+    let n = doc.get(inst).unwrap();
+    assert!((n.size.x - (w0 + 80.0)).abs() < 0.5, "the instance took the wider variant's width: {}", n.size.x);
+    // siblings sit after it, not under it
+    let order = &doc.get(row).unwrap().children;
+    let (a, b) = (order[0], order[1]);
+    let (na, nb) = (doc.get(a).unwrap(), doc.get(b).unwrap());
+    assert!(nb.transform.tx >= na.transform.tx + na.size.x - 0.5, "{} + {} > {}", na.transform.tx, na.size.x, nb.transform.tx);
+}
+
+#[test]
+fn switching_a_nested_variant_inside_an_instance_reflows() {
+    let mut s = Sim::new();
+    let (set, primary) = button_set(&mut s);
+    let other = *s.app().doc.get(set).unwrap().children.iter().find(|c| **c != primary).unwrap();
+    s.shell.app.set_variant_value_of(other, "Property 1", "Secondary");
+    let w0 = s.app().doc.get(primary).unwrap().size.x;
+    s.shell.app.doc.nodes.get_mut(&other).unwrap().size.x = w0 + 80.0;
+    let inst = s.by_name("Get started");
+    let parent = s.app().doc.get(inst).unwrap().parent.unwrap();
+    let sib = *s.app().doc.get(parent).unwrap().children.iter().find(|c| **c != inst).unwrap();
+    s.shell.app.selection = vec![inst, sib];
+    s.shell.app.toggle_auto_layout();
+    let row = s.app().doc.get(inst).unwrap().parent.unwrap();
+    if let Some(al) = s.shell.app.doc.nodes.get_mut(&row).unwrap().kind.frame_props_mut().and_then(|f| f.auto_layout.as_mut()) {
+        al.direction = a11y_doc::LayoutDirection::Horizontal;
+    }
+    s.shell.app.edit_nodes(&[row], |_| {});
+    s.shell.app.selection = vec![row];
+    s.shell.app.create_single_component();
+    let nav = s.app().selection[0];
+    // an instance of the nav bar; switch the button inside it
+    let at = a11y_doc::Vec2::new(0.0, 2000.0);
+    let outer = s.shell.app.insert_instance(nav, at).unwrap();
+    let nested = *s
+        .app()
+        .doc
+        .get(outer)
+        .unwrap()
+        .children
+        .iter()
+        .find(|c| matches!(s.app().doc.get(**c).unwrap().kind, NodeKind::Instance { .. }))
+        .expect("nested button");
+    s.shell.app.set_instance_prop(nested, "Property 1", Some(a11y_doc::PropValue::Variant("Secondary".into())));
+    let doc = &s.app().doc;
+    let n = doc.get(nested).unwrap();
+    assert!((n.size.x - (w0 + 80.0)).abs() < 0.5, "nested instance took the wider variant: {}", n.size.x);
+    let order = &doc.get(outer).unwrap().children;
+    let (na, nb) = (doc.get(order[0]).unwrap(), doc.get(order[1]).unwrap());
+    assert!(nb.transform.tx >= na.transform.tx + na.size.x - 0.5, "{} + {} > {}", na.transform.tx, na.size.x, nb.transform.tx);
+    let outer_w = doc.get(outer).unwrap().size.x;
+    assert!(outer_w >= na.size.x + nb.size.x - 0.5, "the hugging outer instance grows: {outer_w}");
+}
+
+#[test]
+fn locating_instances_works_like_search_results() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    let n = s.app().instances_by_page(main).iter().map(|(_, l)| l.len()).sum::<usize>();
+    assert!(n >= 1);
+    s.shell.app.locate_instances(main);
+    assert!(s.app().find.open && s.app().find.instances_of == Some(main));
+    assert_eq!(s.app().find.results.len(), n);
+    assert_eq!(s.app().find.current, Some(0));
+    let first = s.app().find.results[0].node;
+    assert_eq!(s.app().selection, vec![first], "the first instance is selected and shown");
+    s.frame(vec![]);
+    // stepping wraps through the list like search results
+    // a locate-only panel: no replace row, no search options, no scope chip
+    s.shell.app.find.show_replace = true;
+    s.frame(vec![]);
+    assert!(s.try_rect_of("find:search").is_some(), "the panel is drawn");
+    assert!(s.try_rect_of("find:replace").is_none() && s.try_rect_of("find:scope").is_none());
+    s.shell.app.find_step(1);
+    assert_eq!(s.app().find.current, Some(if n > 1 { 1 } else { 0 }));
+    s.shell.app.close_find();
+    assert!(s.app().find.instances_of.is_none());
+}
+
+#[test]
+fn editing_a_main_keeps_nested_instances_in_their_auto_layout_place() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    let inst = s.by_name("Get started");
+    let parent = s.app().doc.get(inst).unwrap().parent.unwrap();
+    let sib = *s.app().doc.get(parent).unwrap().children.iter().find(|c| **c != inst).unwrap();
+    s.shell.app.selection = vec![sib, inst];
+    s.shell.app.toggle_auto_layout();
+    let row = s.app().doc.get(inst).unwrap().parent.unwrap();
+    if let Some(al) = s.shell.app.doc.nodes.get_mut(&row).unwrap().kind.frame_props_mut().and_then(|f| f.auto_layout.as_mut()) {
+        al.direction = a11y_doc::LayoutDirection::Horizontal;
+        al.padding = [32.0; 4];
+    }
+    // the button first, its sibling after it (like the nav's texts)
+    {
+        let kids = &mut s.shell.app.doc.nodes.get_mut(&row).unwrap().children;
+        kids.sort_by_key(|c| if *c == inst { 0 } else { 1 });
+    }
+    s.shell.app.edit_nodes(&[row], |_| {});
+    s.shell.app.selection = vec![row];
+    s.shell.app.create_single_component();
+    let nav = s.app().selection[0];
+    let outer = s.shell.app.insert_instance(nav, a11y_doc::Vec2::new(0.0, 2000.0)).unwrap();
+    let pos = |s: &Sim, root: NodeId| -> Vec<(f32, f32)> {
+        s.app()
+            .doc
+            .get(root)
+            .unwrap()
+            .children
+            .iter()
+            .map(|c| {
+                let n = s.app().doc.get(*c).unwrap();
+                (n.transform.tx, n.size.x)
+            })
+            .collect()
+    };
+    let before_main = pos(&s, nav);
+    let before_outer = pos(&s, outer);
+    // edit the button's main component (a fill, then its size)
+    s.shell.app.edit_nodes(&[main], |n| n.opacity = 0.9);
+    assert_eq!(pos(&s, nav), before_main, "main nav keeps its layout");
+    assert_eq!(pos(&s, outer), before_outer, "nav instance keeps its layout");
+    let (sz, t) = {
+        let n = s.app().doc.get(main).unwrap();
+        (n.size, n.transform)
+    };
+    let mut tx = crate::edit::Tx::new();
+    crate::ops::apply_resize(&mut s.shell.app.doc, &mut tx.ed, main, a11y_doc::Vec2::new(sz.x + 40.0, sz.y), t, true);
+    s.shell.app.run_tx(tx);
+    for root in [nav, outer] {
+        let mut p = pos(&s, root);
+        p.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        for w in p.windows(2) {
+            assert!(w[1].0 >= w[0].0 + w[0].1 - 0.5, "no overlap after the main grows: {p:?}");
+        }
+    }
+}
+
+#[test]
+fn a_nested_instance_keeps_its_own_place_when_its_main_changes() {
+    let mut s = Sim::new();
+    let main = s.by_name("Primary button");
+    let inst = s.by_name("Get started");
+    let parent = s.app().doc.get(inst).unwrap().parent.unwrap();
+    let sib = *s.app().doc.get(parent).unwrap().children.iter().find(|c| **c != inst).unwrap();
+    s.shell.app.selection = vec![sib, inst];
+    s.shell.app.toggle_auto_layout();
+    let row = s.app().doc.get(inst).unwrap().parent.unwrap();
+    s.shell.app.selection = vec![row];
+    s.shell.app.create_single_component();
+    let nav = s.app().selection[0];
+    let outer = s.shell.app.insert_instance(nav, a11y_doc::Vec2::new(0.0, 2000.0)).unwrap();
+    // the main sits "absolute" in its own parent; its instances must not inherit that
+    s.shell.app.edit_nodes(&[main], |n| {
+        n.layout_child.absolute = true;
+        n.opacity = 0.8;
+    });
+    assert!(!s.app().doc.get(inst).unwrap().layout_child.absolute, "the instance in the nav stays in the flow");
+    let nested = *s.app().doc.get(outer).unwrap().children.iter().find(|c| matches!(s.app().doc.get(**c).unwrap().kind, NodeKind::Instance { .. })).unwrap();
+    assert!(!s.app().doc.get(nested).unwrap().layout_child.absolute, "and in the nav instance too");
+    assert_eq!(s.app().doc.get(inst).unwrap().opacity, 0.8, "the real change still syncs");
+}
+
+#[test]
+fn an_icon_used_inside_another_component_cannot_be_deleted() {
+    let mut s = Sim::new();
+    // an icon component of its own
+    let hero = s.by_name("Hero");
+    s.shell.app.selection = vec![hero];
+    s.shell.app.create_single_component();
+    let icon = s.app().selection[0];
+    // used only inside another main component (next to its text)
+    let button = s.by_name("Primary button");
+    let cmd = a11y_doc::create_instance(&mut s.shell.app.doc, icon, button, a11y_doc::Vec2::new(0.0, 0.0));
+    let mut tx = crate::edit::Tx::new();
+    tx.trusted = true;
+    tx.cmd(&mut s.shell.app.doc, cmd).unwrap();
+    s.shell.app.run_tx(tx);
+    assert!(a11y_doc::usage_count(&s.app().doc, icon) > 0);
+    s.shell.app.selection = vec![icon];
+    s.shell.app.delete_selection();
+    assert!(s.app().doc.get(icon).is_some(), "the icon stays");
+    let t = s.app().toast.as_ref().expect("a toast explains why");
+    assert!(t.text.contains("used"), "{}", t.text);
+    assert_eq!(t.action, Some(crate::app::ToastAction::ShowInstances(icon)), "with a CTA to locate the instances");
+    // the CTA lists them like search results
+    s.frame(vec![]);
+    s.click(s.rect_of("toast-action").center());
+    assert_eq!(s.app().find.instances_of, Some(icon));
+    assert!(!s.app().find.results.is_empty());
+}
+
+#[test]
+fn a_frame_drawn_over_frames_takes_them_in() {
+    let mut s = Sim::new();
+    let welcome = s.by_name("Welcome");
+    let bb = crate::util::world_aabb(&s.app().doc, welcome);
+    let world_before = s.app().doc.world_transform(welcome);
+    // draw a bigger frame, starting inside Welcome and reaching past it on every side
+    s.shell.app.tool = crate::canvas::tools::Tool::Frame;
+    let a = s.screen(bb.x + 2.0, bb.y + 2.0);
+    let a2 = s.screen(bb.x - 40.0, bb.y - 40.0);
+    let b = s.screen(bb.x + bb.w + 40.0, bb.y + bb.h + 40.0);
+    let _ = a;
+    s.drag(a2, b);
+    let f = s.app().selection[0];
+    assert!(matches!(s.app().doc.get(f).unwrap().kind, NodeKind::Frame(_)));
+    assert_eq!(s.app().doc.get(welcome).unwrap().parent, Some(f), "the covered frame moved inside the new one");
+    let after = s.app().doc.world_transform(welcome);
+    assert!((after.tx - world_before.tx).abs() < 0.01 && (after.ty - world_before.ty).abs() < 0.01, "and stayed where it was");
+    // one undo puts it back
+    s.cmd_key(Key::Z);
+    assert_ne!(s.app().doc.get(welcome).unwrap().parent, Some(f));
+}
+
+#[test]
+fn adding_auto_layout_keeps_no_padding() {
+    let mut s = Sim::new();
+    let welcome = s.by_name("Welcome");
+    let kids: Vec<_> = s.app().doc.get(welcome).unwrap().children.iter().take(2).copied().collect();
+    s.shell.app.selection = kids.clone();
+    s.shell.app.toggle_auto_layout();
+    let g = s.app().doc.get(kids[0]).unwrap().parent.unwrap();
+    assert_eq!(s.app().doc.get(g).unwrap().kind.frame_props().unwrap().auto_layout.unwrap().padding, [0.0; 4]);
+}
+
+#[test]
+fn layers_inside_a_main_component_select_in_purple() {
+    let mut s = Sim::with(Options { select: Some("Hero".into()), ..Default::default() });
+    let hero = s.by_name("Hero");
+    assert_eq!(crate::canvas::draw::sel_color(s.app(), hero), crate::theme::CANVAS_SELECTION);
+    s.mods = ctrl_alt();
+    s.key(Key::K);
+    s.mods = Modifiers::NONE;
+    // Hero now sits inside the main component: its outline, handles and size badge turn purple
+    assert_eq!(crate::canvas::draw::sel_color(s.app(), hero), crate::theme::CANVAS_COMPONENT);
 }

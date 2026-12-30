@@ -403,7 +403,7 @@ impl Renderer<'_> {
         let fills = self.visible_fills(n);
         let [fill] = fills[..] else { return None };
         let a11y_doc::PaintKind::Solid(c) = &fill.kind else { return None };
-        let radii = if matches!(n.kind, NodeKind::Section) { [0.0; 4] } else { n.corner_radii };
+        let radii = n.corner_radii;
         if radii.iter().any(|r| (r - radii[0]).abs() > 1e-4) || (radii[0] > 0.0 && n.corner_smoothing > 0.0) {
             return None;
         }

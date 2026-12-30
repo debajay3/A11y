@@ -230,7 +230,11 @@ fn handle_hit(app: &App, rect: ERect, pos: Pos2) -> Option<HandleHit> {
     let w = dist(s[0], s[1]);
     let h = dist(s[0], s[3]);
     let allow_mid = w.min(h) > theme::CANVAS_HANDLE_SIZE * 3.0;
-    let hit = handles::hit_handle(&s, dv(pos), theme::CANVAS_HANDLE_HIT, theme::CANVAS_ROTATE_ZONE, allow_mid || is_line)?;
+    // Design files resize from anywhere on an edge, as Figma does; boards keep edges for
+    // dragging sections and stickies by their border, as FigJam does.
+    let hit = handles::hit_handle(&s, dv(pos), theme::CANVAS_HANDLE_HIT, theme::CANVAS_ROTATE_ZONE, allow_mid || is_line).or_else(|| {
+        (allow_mid && !is_line && !app.is_board()).then(|| handles::hit_edge(&s, dv(pos), theme::CANVAS_HANDLE_HIT)).flatten().map(HandleHit::Resize)
+    })?;
     match hit {
         HandleHit::Resize(h) if is_line && !matches!(h, Handle::L | Handle::R) => None,
         HandleHit::Rotate(_) if is_line => None,
@@ -261,6 +265,12 @@ fn on_press(app: &mut App, rect: ERect, inp: &Inp) {
         if let Some((cell, ..)) = other_cell {
             begin_text_edit(app, cell);
             return;
+        }
+        // Figma: clicking outside the text you typed ends the Text tool too, so this click
+        // selects what is under it, or clears the selection on empty canvas, instead of
+        // starting another text box.
+        if app.tool == Tool::Text && !app.keep_tool {
+            app.tool = Tool::Move;
         }
     }
     let mid = inp.mid_pressed && !inp.pressed;
@@ -847,6 +857,22 @@ fn on_release(app: &mut App, rect: ERect, inp: &Inp) {
             if matches!(app.doc.get(id).map(|n| &n.kind), Some(NodeKind::BoardSection(_))) {
                 crate::board::section::adopt_inside(app, &mut d.tx, id);
             }
+            // Figma: a frame or section drawn over other layers takes in the ones it fully
+            // covers and becomes their parent (frames never take in sections).
+            if d.dragged && matches!(app.doc.get(id).map(|n| &n.kind), Some(NodeKind::Frame(_) | NodeKind::Section)) {
+                hoist_past_smaller_parents(app, &mut d.tx, id);
+            }
+            let in_flow =
+                app.doc.get(id).and_then(|n| n.parent).and_then(|p| app.doc.get(p)).and_then(|p| p.kind.frame_props()).is_some_and(|f| f.auto_layout.is_some());
+            if d.dragged && !in_flow {
+                match app.doc.get(id).map(|n| &n.kind) {
+                    Some(NodeKind::Frame(_)) => {
+                        crate::board::section::adopt_covered(app, &mut d.tx, id, |k| matches!(k, NodeKind::Section | NodeKind::BoardSection(_)))
+                    }
+                    Some(NodeKind::Section) => crate::board::section::adopt_covered(app, &mut d.tx, id, |k| matches!(k, NodeKind::BoardSection(_))),
+                    _ => {}
+                }
+            }
             app.run_tx(d.tx);
             app.selection = vec![id];
             app.tool = if app.keep_tool { d.tool } else { Tool::Move };
@@ -888,6 +914,35 @@ fn on_release(app: &mut App, rect: ERect, inp: &Inp) {
         Interaction::PenDrag | Interaction::Pan | Interaction::Marquee { .. } | Interaction::None => {}
     }
     app.changed();
+}
+
+/// A frame drawn from inside another frame but reaching past it doesn't belong inside it:
+/// it moves up until its parent holds it entirely (or it reaches the page), keeping its place
+/// on the canvas, so it can take in the frames it covers.
+fn hoist_past_smaller_parents(app: &mut App, tx: &mut Tx, id: NodeId) {
+    let contains = |outer: Rect, inner: Rect| {
+        inner.x >= outer.x - 0.5 && inner.y >= outer.y - 0.5 && inner.x + inner.w <= outer.x + outer.w + 0.5 && inner.y + inner.h <= outer.y + outer.h + 0.5
+    };
+    for _ in 0..16 {
+        let Some(parent) = app.doc.get(id).and_then(|n| n.parent) else { return };
+        let Some(pn) = app.doc.get(parent) else { return };
+        if matches!(pn.kind, NodeKind::Page { .. }) {
+            return;
+        }
+        if contains(world_aabb(&app.doc, parent), world_aabb(&app.doc, id)) {
+            return;
+        }
+        let Some(grand) = pn.parent else { return };
+        let index = app.doc.get(grand).and_then(|g| g.children.iter().position(|c| *c == parent)).map(|i| i + 1).unwrap_or(0);
+        let world = app.doc.world_transform(id);
+        let Some(inv) = app.doc.world_transform(grand).invert() else { return };
+        if tx.cmd(&mut app.doc, Command::Reparent { id, parent: grand, index }).is_err() {
+            return;
+        }
+        if let Some(n) = tx.ed.node(&mut app.doc, id) {
+            n.transform = inv * world;
+        }
+    }
 }
 
 fn reparent_after_move(app: &mut App, m: &mut MoveState, cur: DV) {
@@ -1217,10 +1272,22 @@ fn text_press(app: &mut App, page: DV) {
 }
 
 // ------------------------------------------------------------------ hover / cursor
+/// The Figma-style drawn cursor for a resize or rotate hit on the current selection.
+fn figma_cursor(app: &App, rect: ERect, hit: HandleHit) -> Option<cursors::Custom> {
+    let (corners, _) = selection_box(app)?;
+    let s = corners.map(|c| dv(app.view.to_screen(rect.min, c)));
+    let a = handles::cursor_angle(&s, hit);
+    Some(match hit {
+        HandleHit::Resize(_) => cursors::Custom::Resize(a),
+        HandleHit::Rotate(_) => cursors::Custom::Rotate(a),
+    })
+}
+
 fn update_hover_and_cursor(app: &mut App, rect: ERect, inp: &Inp, hovered: bool) {
     let mut cursor = egui::CursorIcon::Default;
     let idle = matches!(app.canvas.inter, Interaction::None);
     app.canvas.cursor = None;
+    app.canvas.custom_cursor = None;
     // board: magnet dots follow the pointer
     let board_page = (hovered && app.canvas.text.is_none()).then(|| inp.pos.map(|p| app.view.to_page(rect.min, p))).flatten();
     crate::board::connect::update_hover(app, board_page);
@@ -1234,7 +1301,10 @@ fn update_hover_and_cursor(app: &mut App, rect: ERect, inp: &Inp, hovered: bool)
                 if inp.space {
                     cursor = egui::CursorIcon::Grab;
                 } else if let Some(pos) = inp.pos {
-                    match handle_hit(app, rect, pos) {
+                    let hit = handle_hit(app, rect, pos);
+                    // Figma: resize/rotate arrows turn with the selection.
+                    app.canvas.custom_cursor = hit.and_then(|h| figma_cursor(app, rect, h));
+                    match hit {
                         Some(HandleHit::Resize(h)) => cursor = h.cursor(),
                         Some(HandleHit::Rotate(_)) => cursor = egui::CursorIcon::Alias,
                         None => {
@@ -1250,19 +1320,32 @@ fn update_hover_and_cursor(app: &mut App, rect: ERect, inp: &Inp, hovered: bool)
         if let Some(c) = inp.pos.and_then(|p| rulers::cursor_at(app, rect, p)) {
             cursor = c;
             app.hover = None;
+            app.canvas.custom_cursor = None;
         }
         if over_dot {
             cursor = egui::CursorIcon::Crosshair;
+            app.canvas.custom_cursor = None;
         }
         if let Some(c) = inp.pos.and_then(|p| crate::board::table::cursor_at(app, rect.min, p)) {
             cursor = c;
+            app.canvas.custom_cursor = None;
         }
         app.canvas.cursor = Some(cursor);
     } else if !idle {
+        app.canvas.custom_cursor = match &app.canvas.inter {
+            Interaction::Resize(r) => figma_cursor(app, rect, HandleHit::Resize(r.handle)),
+            Interaction::Rotate(r) => inp.pos.map(|p| {
+                let c = app.view.to_screen(rect.min, r.center);
+                cursors::Custom::Rotate((p.y - c.y).atan2(p.x - c.x))
+            }),
+            _ => None,
+        };
         cursor = match &app.canvas.inter {
             Interaction::Pan => egui::CursorIcon::Grabbing,
             Interaction::Resize(r) => r.handle.cursor(),
             Interaction::Rotate(_) => egui::CursorIcon::Alias,
+            // Figma shows the duplicate arrow while Alt-dragging copies.
+            Interaction::Move(m) if !m.copy_sources.is_empty() => egui::CursorIcon::Copy,
             Interaction::Draw(_) | Interaction::Pencil(_) | Interaction::Erase(_) | Interaction::PenDrag | Interaction::Connect(_) => {
                 egui::CursorIcon::Crosshair
             }

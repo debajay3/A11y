@@ -1,7 +1,7 @@
 //! Effects section of the inspector: the "+" menu, one row per effect (type dropdown,
 //! settings button, eye, minus) and the settings popovers for every effect type.
 
-use super::properties::{open_picker, title, Pane, PickTarget};
+use super::properties::{open_picker, Pane, PickTarget};
 use crate::app::App;
 use crate::icons::Icon;
 use crate::theme;
@@ -122,11 +122,15 @@ pub fn convert(e: &Effect, kind: usize) -> Effect {
 
 /// "Effects" header with the "+" button (a `bg_selected` tile while its menu is open) and the menu.
 fn header(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], empty: bool) {
-    title(ui, pane, "Effects", None, empty);
+    let row_clicked = super::properties::add_title(ui, pane, "Effects", None, empty);
     let btn = pane.rect(theme::SECTION_TRAILING_X, -theme::SECTION_TITLE_HEIGHT + 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
     let open = app.props.fx_menu;
-    if widgets::icon_button(ui, btn, "fx-add", Icon::Plus, open, "").clicked() {
-        app.props.fx_menu = !open;
+    if widgets::icon_button(ui, btn, "fx-add", Icon::Plus, open, "").clicked() || row_clicked {
+        // Figma: "+" adds a drop shadow straight away; its row's dropdown changes the kind.
+        let seed = app.doc.nodes.len() as u32 + 1;
+        let e = default_effect(1, seed);
+        app.edit_nodes(sel, |n| n.effects.push(e.clone()));
+        app.props.fx_menu = false;
     }
     if !app.props.fx_menu {
         return;
@@ -158,7 +162,8 @@ pub(crate) fn section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId
     }
     for (i, e) in effects.iter().enumerate() {
         let kind = kind_of(e);
-        let dd = pane.rect(theme::SECTION_CONTENT_X, 0.0, 134.0, theme::FIELD_HEIGHT);
+        // Figma UI3 row: the effect's icon (opens its settings), then the kind dropdown.
+        let dd = pane.rect(theme::SECTION_CONTENT_X + 28.0, 0.0, 131.0, theme::FIELD_HEIGHT);
         if let Some(k) = dropdown(ui, dd, ("fx-kind", i), names[kind].as_str(), &names) {
             let new = convert(e, k);
             app.edit_nodes(sel, |n| {
@@ -167,9 +172,10 @@ pub(crate) fn section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId
                 }
             });
         }
-        let set_r = pane.rect(theme::RIGHT_NAME_ACTION_X[1] - 25.0, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+        let set_r = pane.rect(theme::SECTION_CONTENT_X, 0.0, theme::FIELD_HEIGHT, theme::FIELD_HEIGHT);
         let open = app.props.pop.as_ref().is_some_and(|p| p.kind == PopKind::Effect(i));
-        if widgets::icon_button(ui, set_r, ("fx-settings", i), Icon::StrokeSettings, open, "Effect settings").clicked() {
+        ui.painter().rect_filled(set_r, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
+        if widgets::icon_button(ui, set_r, ("fx-settings", i), KINDS[kind].1, open, "Effect settings").clicked() {
             app.props.pop = (!open).then(|| PopState { kind: PopKind::Effect(i), anchor: set_r, ids: sel.to_vec() });
         }
         let eye_r = pane.rect(theme::RIGHT_NAME_ACTION_X[1] - 1.0 + 4.0, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
@@ -282,7 +288,7 @@ fn color_row(app: &mut App, ui: &mut Ui, r: Rect, key: (usize, u8), c: Color, ta
         open_picker(app, target, c32, sw, ids.to_vec());
     }
     if let Some(s) = field::edit_text(ui, hex_r, id.with("hex"), &c.to_hex(), theme::font_body(), theme::TEXT, 0.0) {
-        if let Some(nc) = Color::from_hex(&s) {
+        if let Some(nc) = Color::from_hex_input(&s) {
             out = Some(Color { a: c.a, ..nc });
         }
     }

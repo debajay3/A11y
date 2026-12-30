@@ -192,17 +192,15 @@ fn parse_guides(v: &Value, frame: Option<NodeId>) -> Vec<Guide> {
 }
 
 fn parse_grid(v: &Value) -> Option<LayoutGrid> {
-    if fbool(v, "visible") == Some(false) {
-        return None; // the model has no per-grid visibility flag
-    }
+    let visible = fbool(v, "visible") != Some(false);
     let col = v.get("color").and_then(color).unwrap_or(Color::rgba(255, 0, 0, 25));
     let count = v.get("count").and_then(Value::as_u64).unwrap_or(5) as u32;
     let gutter = fnum(v, "gutterSize").unwrap_or(0.0);
     let offset = fnum(v, "offset").unwrap_or(0.0);
     match fstr(v, "pattern")? {
-        "GRID" => Some(LayoutGrid::Grid { size: fnum(v, "sectionSize").unwrap_or(10.0), color: col }),
-        "COLUMNS" => Some(LayoutGrid::Columns { count, gutter, offset, color: col }),
-        "ROWS" => Some(LayoutGrid::Rows { count, gutter, offset, color: col }),
+        "GRID" => Some(LayoutGrid::Grid { size: fnum(v, "sectionSize").unwrap_or(10.0), color: col, visible }),
+        "COLUMNS" => Some(LayoutGrid::Columns { count, gutter, offset, color: col, visible }),
+        "ROWS" => Some(LayoutGrid::Rows { count, gutter, offset, color: col, visible }),
         _ => None,
     }
 }

@@ -17,6 +17,15 @@ use egui::{Align2, Context, Id, Key, Modifiers, Pos2, Rect, Sense, Vec2};
 pub enum Action {
     /// Select every instance of the selected main component or set.
     SelectInstances,
+    /// Figma's "Paste to replace": the clipboard replaces the selection in place.
+    PasteToReplace,
+    /// Copy / paste a layer's appearance ("Copy properties" / "Paste properties").
+    CopyProperties,
+    PasteProperties,
+    /// "Select layer" submenu: one of the layers under the right-click point.
+    SelectLayer(a11y_doc::NodeId),
+    /// Instance: push its changes to the main component.
+    PushToMain,
     New,
     RenameFile,
     DuplicateFile,
@@ -172,6 +181,9 @@ impl Action {
                 | Self::Cut
                 | Self::Paste
                 | Self::PasteHere
+                | Self::PasteToReplace
+                | Self::PasteProperties
+                | Self::PushToMain
                 | Self::Delete
                 | Self::Duplicate
                 | Self::Group
@@ -259,6 +271,19 @@ pub fn run(app: &mut App, ctx: &Context, a: Action) {
         Action::Duplicate => app.duplicate_selection(),
         Action::Group => app.group_selection(false),
         Action::Ungroup => app.ungroup_selection(),
+        Action::PasteToReplace => app.paste_selection_at_target(true),
+        Action::CopyProperties => crate::shell::shortcuts::properties(app, true),
+        Action::PasteProperties => crate::shell::shortcuts::properties(app, false),
+        Action::SelectLayer(id) => {
+            if app.doc.get(id).is_some() {
+                app.selection = vec![id];
+            }
+        }
+        Action::PushToMain => {
+            if let Some(id) = app.selected_instances().first().copied() {
+                app.push_changes_to_main(id);
+            }
+        }
         Action::FrameSelection => app.group_selection(true),
         Action::AutoLayout => app.toggle_auto_layout(),
         Action::FitAll => app.fit_all(),
@@ -803,6 +828,8 @@ pub fn preset_menu(ctx: &Context, app: &mut App, spec: &str, screen: Rect) -> bo
             app.ui.menu_anchor = Some(super::toolbar::chevron_rect(screen, g));
         }
         "palette" => run(app, ctx, Action::OpenPalette),
+        // Right-click menu of the selection, opened near the top left of the canvas.
+        "context" => app.ui.ctx_menu = Some(Pos2::new(screen.left() + 420.0, screen.top() + 90.0)),
         _ => return false,
     }
     true

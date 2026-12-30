@@ -165,7 +165,12 @@ fn rectangle_tool_draws_and_undoes() {
 fn click_selects_child_and_drag_moves_it() {
     let mut s = Sim::new();
     let hero = s.by_name("Hero");
+    let welcome = s.by_name("Welcome");
     let p = s.screen(300.0, 150.0);
+    // the first click picks the frame; a double-click goes in to the child
+    s.click(p);
+    assert_eq!(s.app().selection, vec![welcome]);
+    s.click(p);
     s.click(p);
     assert_eq!(s.app().selection, vec![hero]);
     let t0 = s.app().doc.get(hero).unwrap().transform.tx;
@@ -223,6 +228,23 @@ fn text_tool_types_and_commits() {
     }
     s.cmd_key(Key::Z);
     assert!(s.app().doc.get(id).is_none(), "one undo removes the created text");
+}
+
+#[test]
+fn clicking_outside_typed_text_deselects_like_figma() {
+    let mut s = Sim::new();
+    let before = s.count();
+    s.key(Key::T);
+    let p = s.screen(300.0, 820.0);
+    s.click(p);
+    s.type_text("Hi");
+    // a click on empty canvas ends the text and the Text tool: nothing new, nothing selected
+    let away = s.app().canvas_rect.right_bottom() - Vec2::new(45., 95.);
+    s.click(away);
+    assert!(s.app().canvas.text.is_none());
+    assert_eq!(s.count(), before + 1, "no second text box");
+    assert!(s.app().selection.is_empty(), "selection cleared");
+    assert_eq!(s.app().tool, crate::canvas::tools::Tool::Move);
 }
 
 #[test]
@@ -392,6 +414,8 @@ fn dropped_into_frame_on_move() {
     let mut s = Sim::new();
     let tile = s.by_name("Tile A");
     let welcome = s.by_name("Welcome");
+    // the tile is picked once its frame has been entered (it is selected)
+    s.shell.app.selection = vec![tile];
     // drag the tile (inside Dashboard) onto the Welcome frame
     let a = s.screen(560.0 + 24.0 + 90.0, 360.0 + 24.0 + 60.0);
     let b = s.screen(300.0, 400.0);
@@ -594,6 +618,7 @@ fn dragging_inside_an_auto_layout_frame_reorders_children() {
     let bar = s.by_name("Progress");
     let before = s.app().doc.get(card).unwrap().children.clone();
     assert_eq!(*before.last().unwrap(), bar);
+    s.shell.app.selection = vec![bar];
     let c = aabb_center(&s, bar);
     let a = s.screen(c.x, c.y);
     let top = s.app().doc.get(card).unwrap().children[0];
@@ -631,6 +656,7 @@ fn dragging_out_of_an_auto_layout_frame_leaves_the_flow() {
     let bar = s.by_name("Progress");
     let c = aabb_center(&s, bar);
     let w0 = crate::util::world_aabb(&s.app().doc, bar);
+    s.shell.app.selection = vec![bar];
     let a = s.screen(c.x, c.y);
     let b = s.screen(c.x + 400.0, c.y - 60.0);
     s.drag(a, b);
@@ -761,7 +787,8 @@ fn inspector_edits_only_the_selected_range() {
     s.frame(vec![]);
     assert_eq!(s.app().canvas.text.as_ref().unwrap().range(), 0..5);
     let r = s.field_rect("font-size");
-    s.click(Pos2::new(r.left() + 40.0, r.center().y));
+    // the value sits at the left; the variable button takes the field's right end
+    s.click(Pos2::new(r.left() + 14.0, r.center().y));
     s.type_text("30");
     s.key(Key::Enter);
     let t = text_of(&s, id);
@@ -976,6 +1003,7 @@ mod motion_timeline;
 mod proto;
 mod proto_motion;
 mod proto_vars;
+mod review_board;
 mod svg;
 mod typography;
 mod variables;
@@ -1357,13 +1385,8 @@ fn layer_sync_name_across_layers_canvas_and_inspector() {
     assert_eq!(s.app().doc.get(id).unwrap().name, "Checkout");
     s.frame(vec![]);
     let count = s.shapes.iter().filter(|item| matches!(&item.shape,egui::Shape::Text(t) if t.galley.text()=="Checkout")).count();
-    assert!(count >= 3, "expected name in Layers, canvas and inspector, got {count}");
-    s.click(s.rect_of("inspector-layer-name").center());
-    s.type_text("Payment");
-    s.key(Key::Enter);
-    assert_eq!(s.app().doc.get(id).unwrap().name, "Payment");
-    s.cmd_key(Key::Z);
-    assert_eq!(s.app().doc.get(id).unwrap().name, "Checkout");
+    // Figma UI3: the inspector header shows the layer type, the name lives in Layers and on canvas
+    assert!(count >= 2, "expected name in Layers and on canvas, got {count}");
     s.cmd_key(Key::R);
     s.frame(vec![]);
     assert_eq!(s.app().layers.renaming, Some(id));
@@ -1396,7 +1419,7 @@ fn layer_sync_purple_components_inside_frame() {
         nodes.push(id);
     }
     inspect_layers(&mut s, &[nodes[2]]);
-    for (name, color) in [("Buttons", theme::TEXT_COMPONENT), ("State=On", theme::TEXT_COMPONENT), ("Surface", theme::TEXT_COMPONENT)] {
+    for (name, color) in [("Buttons", theme::TEXT_COMPONENT), ("On", theme::TEXT_COMPONENT), ("Surface", theme::TEXT_COMPONENT)] {
         assert!(s.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(t) if t.pos.x<320. && t.galley.text()==name && t.override_text_color.unwrap_or(t.fallback_color)==color)),"layer {name}");
     }
     inspect_layers(&mut s, &[nodes[1]]);
@@ -1553,8 +1576,8 @@ fn layer_component_branch_selection_and_labels() {
     let last = s.rect_of(&format!("layer-row-{}", ids[2].0));
     assert!(s.shapes.iter().any(|item| matches!(&item.shape,egui::Shape::Rect(r) if r.rect==row.shrink2(Vec2::new(6.,0.)) && r.fill==theme::BG_SELECTED)));
     assert!(s.shapes.iter().any(|item| matches!(&item.shape,egui::Shape::Rect(r) if r.rect.contains(last.center()) && r.fill==theme::BG_SELECTED_SECONDARY)));
-    // Variants show the first property with its name, as in Figma's layers panel.
-    for label in ["Property 1=Variant2", "Content"] {
+    // Variants show their values only, as in Figma's layers panel.
+    for label in ["Variant2", "Content"] {
         assert!(s.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(t) if t.pos.x<320. && t.galley.text()==label && t.override_text_color.unwrap_or(t.fallback_color)==theme::TEXT_COMPONENT)),"{label}");
     }
     assert_eq!(s.app().doc.get(ids[1]).unwrap().name, "Property 1=Variant2");

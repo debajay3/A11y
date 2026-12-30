@@ -5,14 +5,14 @@ use super::effects::{PopKind, PopState};
 use super::properties::{paint_rows, paint_title, row_end, Pane};
 use super::var_bind;
 use crate::app::App;
-use crate::icons::Icon;
+use crate::icons::{self, Icon};
 use crate::theme;
 use crate::widgets::field::{self, Prefix};
 use crate::widgets::menu::dropdown;
 use crate::widgets::{self, popover};
 use a11y_doc::motion::{AnimProperty, AnimValue};
 use a11y_doc::*;
-use egui::{Id, Rect, Ui};
+use egui::{Id, Pos2, Rect, Ui, Vec2};
 
 const POSITION_X: f32 = 17.0;
 const POSITION_W: f32 = 76.0;
@@ -33,7 +33,7 @@ fn supports_sides(n: &Node) -> bool {
 /// Small secondary label of the Position / Weight sub-row.
 fn sub_label(ui: &Ui, pane: &Pane, x: f32, text: &str) {
     let r = pane.rect(x, 0.0, 80.0, 16.0);
-    let font = theme::font_body();
+    let font = theme::font_small_medium();
     widgets::text_on_baseline(ui.painter(), r.left(), widgets::centered_baseline(r, &font), text, font, theme::TEXT_SECONDARY);
 }
 
@@ -137,46 +137,103 @@ pub(crate) fn popover_ui(app: &mut App, ui: &mut Ui, region: Rect, st: &PopState
     };
     let s = first.stroke.clone();
     let ids = st.ids.clone();
-    let pop = popover::show(&ctx, Id::new("inspector-popover"), st.anchor, region, 240.0, popover::height(5), "Stroke settings", |ui, body| {
-        let caps = CAPS.map(|c| c.0.to_string());
-        let cur = CAPS.iter().position(|c| c.1 == s.cap).unwrap_or(0);
-        popover::row(ui, body, 0, "Cap", |ui, r| {
-            if let Some(i) = dropdown(ui, r, "strokep-cap", &caps[cur], &caps) {
-                app.edit_nodes(&ids, |n| n.stroke.cap = CAPS[i].1);
-            }
-        });
-        let joins = JOINS.map(|c| c.0.to_string());
-        let cur = JOINS.iter().position(|c| c.1 == s.join).unwrap_or(0);
-        popover::row(ui, body, 1, "Join", |ui, r| {
-            if let Some(i) = dropdown(ui, r, "strokep-join", &joins[cur], &joins) {
-                app.edit_nodes(&ids, |n| n.stroke.join = JOINS[i].1);
-            }
-        });
-        popover::row(ui, body, 2, "Miter angle", |ui, r| {
-            // Miter limit is stored as a ratio; the UI shows the equivalent corner angle.
-            let angle = miter_angle(s.miter_limit);
-            if let Some(a) = field::num_field(ui, r, "strokep-miter", Prefix::None, Some(angle), "°") {
-                let limit = miter_limit(a);
-                app.edit_nodes(&ids, |n| n.stroke.miter_limit = limit);
-            }
-        });
-        let dash = s.dashes.first().copied().unwrap_or(0.0);
-        let gap = s.dashes.get(1).copied().unwrap_or(dash);
-        popover::row(ui, body, 3, "Dash", |ui, r| {
-            if let Some(v) = field::num_field(ui, r, "strokep-dash", Prefix::None, Some(dash), "") {
-                let v = v.max(0.0);
-                app.edit_nodes(&ids, |n| n.stroke.dashes = if v <= 0.0 { Vec::new() } else { vec![v, n.stroke.dashes.get(1).copied().unwrap_or(v)] });
-            }
-        });
-        popover::row(ui, body, 4, "Gap", |ui, r| {
-            if let Some(v) = field::num_field(ui, r, "strokep-gap", Prefix::None, Some(gap), "") {
-                let v = v.max(0.0);
+    // Figma UI3: Stroke style (Solid / Dash, with Dash, Gap and Dash cap when dashed), Join as
+    // three icons, Miter angle for miter joins, and Cap only for open paths.
+    let dashed = !s.dashes.is_empty();
+    let open_path = matches!(first.kind, NodeKind::Line | NodeKind::Vector { .. });
+    let miter = s.join == StrokeJoin::Miter;
+    let rows = 1 + if dashed { 3 } else { 0 } + 1 + usize::from(miter) + usize::from(open_path && !dashed);
+    let pop = popover::show(&ctx, Id::new("inspector-popover"), st.anchor, region, 240.0, popover::height(rows), "Stroke settings", |ui, body| {
+        let mut row = 0;
+        let styles = ["Solid".to_string(), "Dash".to_string()];
+        popover::row(ui, body, row, "Stroke style", |ui, r| {
+            if let Some(i) = dropdown(ui, r, "strokep-style", &styles[usize::from(dashed)], &styles) {
                 app.edit_nodes(&ids, |n| {
-                    let d = n.stroke.dashes.first().copied().unwrap_or(0.0);
-                    n.stroke.dashes = if d <= 0.0 { Vec::new() } else { vec![d, v] };
+                    n.stroke.dashes = if i == 1 {
+                        let w = n.stroke.weight.max(1.0);
+                        if n.stroke.dashes.is_empty() {
+                            vec![w * 2.0, w * 2.0]
+                        } else {
+                            n.stroke.dashes.clone()
+                        }
+                    } else {
+                        Vec::new()
+                    };
                 });
             }
         });
+        row += 1;
+        if dashed {
+            let dash = s.dashes.first().copied().unwrap_or(0.0);
+            let gap = s.dashes.get(1).copied().unwrap_or(dash);
+            popover::row(ui, body, row, "Dash", |ui, r| {
+                if let Some(v) = field::num_field(ui, r, "strokep-dash", Prefix::None, Some(dash), "") {
+                    let v = v.max(0.0);
+                    app.edit_nodes(&ids, |n| n.stroke.dashes = if v <= 0.0 { Vec::new() } else { vec![v, n.stroke.dashes.get(1).copied().unwrap_or(v)] });
+                }
+            });
+            row += 1;
+            popover::row(ui, body, row, "Gap", |ui, r| {
+                if let Some(v) = field::num_field(ui, r, "strokep-gap", Prefix::None, Some(gap), "") {
+                    let v = v.max(0.0);
+                    app.edit_nodes(&ids, |n| {
+                        let d = n.stroke.dashes.first().copied().unwrap_or(0.0);
+                        n.stroke.dashes = if d <= 0.0 { Vec::new() } else { vec![d, v] };
+                    });
+                }
+            });
+            row += 1;
+            let caps = CAPS.map(|c| c.0.to_string());
+            let cur = CAPS.iter().position(|c| c.1 == s.cap).unwrap_or(0);
+            popover::row(ui, body, row, "Dash cap", |ui, r| {
+                if let Some(i) = dropdown(ui, r, "strokep-cap", &caps[cur], &caps) {
+                    app.edit_nodes(&ids, |n| n.stroke.cap = CAPS[i].1);
+                }
+            });
+            row += 1;
+        }
+        let cur = JOINS.iter().position(|c| c.1 == s.join).unwrap_or(0);
+        popover::row(ui, body, row, "Join", |ui, r| {
+            let icons = [Icon::JoinMiter, Icon::JoinBevel, Icon::JoinRound];
+            let w = (r.width() / 3.0).min(32.0);
+            let track = Rect::from_min_size(r.min, Vec2::new(w * 3.0, r.height()));
+            ui.painter().rect_filled(track, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
+            for (k, ic) in icons.iter().enumerate() {
+                let b = Rect::from_min_size(Pos2::new(r.left() + w * k as f32, r.top()), Vec2::new(w, r.height()));
+                let resp = ui.interact(b, ui.id().with(("strokep-join", k)), egui::Sense::click()).on_hover_text(JOINS[k].0);
+                if k == cur {
+                    let t = b.shrink(1.0);
+                    ui.painter().rect_filled(t, theme::cr(theme::RADIUS_MEDIUM), theme::BG);
+                    ui.painter().rect_stroke(t, theme::cr(theme::RADIUS_MEDIUM), egui::Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
+                }
+                let col = if k == cur || resp.hovered() { theme::ICON } else { theme::ICON_SECONDARY };
+                icons::paint(ui.painter(), *ic, b.center(), 14.0, col);
+                if resp.clicked() {
+                    app.edit_nodes(&ids, |n| n.stroke.join = JOINS[k].1);
+                }
+            }
+        });
+        row += 1;
+        if miter {
+            popover::row(ui, body, row, "Miter angle", |ui, r| {
+                // Miter limit is stored as a ratio; the UI shows the equivalent corner angle.
+                let angle = miter_angle(s.miter_limit);
+                if let Some(a) = field::num_field(ui, r, "strokep-miter", Prefix::None, Some(angle), "°") {
+                    let limit = miter_limit(a);
+                    app.edit_nodes(&ids, |n| n.stroke.miter_limit = limit);
+                }
+            });
+            row += 1;
+        }
+        if open_path && !dashed {
+            let caps = CAPS.map(|c| c.0.to_string());
+            let cur = CAPS.iter().position(|c| c.1 == s.cap).unwrap_or(0);
+            popover::row(ui, body, row, "Cap", |ui, r| {
+                if let Some(i) = dropdown(ui, r, "strokep-cap", &caps[cur], &caps) {
+                    app.edit_nodes(&ids, |n| n.stroke.cap = CAPS[i].1);
+                }
+            });
+        }
     });
     if pop {
         app.props.pop = None;

@@ -195,7 +195,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> 
             }
             "--dither" => o.dither = true,
             "--select" => o.select = Some(it.next().ok_or("--select needs a layer name")?),
-            "--menu" => o.menu = Some(it.next().ok_or("--menu needs a name (main, main/File, shape, palette)")?),
+            "--menu" => o.menu = Some(it.next().ok_or("--menu needs a name (main, main/File, shape, palette, context)")?),
             "--fixture" => o.fixture = Some(it.next().ok_or("--fixture needs a name (no-selection)")?),
             "--tab" => {
                 let t = it.next().ok_or("--tab needs design or prototype")?;

@@ -2,8 +2,8 @@
 //! while a text session is open (splitting and merging runs), otherwise every
 //! selected text layer. Properties that differ over the range show "Mixed".
 
+use super::properties::Pane;
 use super::properties::{open_picker, row_end, PickTarget};
-use super::properties::{segmented, Pane};
 use super::var_bind;
 use crate::app::App;
 use crate::canvas::textsession as ts;
@@ -93,39 +93,6 @@ fn set_base(app: &mut App, sel: &[NodeId], f: impl Fn(&mut TextStyle)) {
     });
 }
 
-/// Segmented control with short text labels instead of icons.
-fn seg_text(ui: &mut Ui, pane: &Pane, x: f32, key: &str, labels: &[&str], selected: Option<usize>, w: f32) -> Option<usize> {
-    let mut out = None;
-    let n = labels.len();
-    for (i, label) in labels.iter().enumerate() {
-        let r = pane.rect(x + i as f32 * w, 0.0, w, theme::FIELD_HEIGHT);
-        let radius = match (i == 0, i + 1 == n) {
-            (true, true) => theme::cr(theme::RADIUS_MEDIUM),
-            (true, false) => theme::cr_each(theme::RADIUS_MEDIUM, 0, 0, theme::RADIUS_MEDIUM),
-            (false, true) => theme::cr_each(0, theme::RADIUS_MEDIUM, theme::RADIUS_MEDIUM, 0),
-            _ => theme::cr(0),
-        };
-        let resp = ui.interact(r, ui.id().with(("segt", key, i)), Sense::click());
-        let sel = selected == Some(i);
-        let bg = if sel {
-            theme::BG_TERTIARY
-        } else if resp.hovered() {
-            theme::BG_TERTIARY.gamma_multiply(0.6)
-        } else {
-            theme::BG_SECONDARY
-        };
-        ui.painter().rect_filled(r, radius, bg);
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, *label, theme::font_body_strong(), if sel { theme::ICON } else { theme::ICON_SECONDARY });
-        if i > 0 {
-            widgets::vline(ui.painter(), r.left(), r.top(), r.bottom(), theme::BG);
-        }
-        if resp.clicked() {
-            out = Some(i);
-        }
-    }
-    out
-}
-
 fn weight_name(w: u16) -> &'static str {
     WEIGHTS.iter().min_by_key(|x| (x.1 as i32 - w as i32).abs()).map(|x| x.0).unwrap_or("Regular")
 }
@@ -141,42 +108,48 @@ pub(super) fn section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId
     let in_session = editing(app, sel);
     let sum = if in_session { ts::session_summary(app) } else { nodes_summary(app, sel) };
     let Some(sum) = sum else { return };
-    let more_id = ui.id().with("typo-more");
-    let more = ui.data(|d| d.get_temp::<bool>(more_id)).unwrap_or(false);
+    use crate::icons::Icon;
+    use crate::widgets::menu::{menu_button, popup_menu, MenuItem, MenuResult};
 
-    // "Type settings" (Details popover) button, left of the "More" toggle in the title row.
-    let tb = pane.rect(
-        theme::SECTION_TRAILING_X - theme::PANEL_ACTION_BUTTON - 2.0,
-        -theme::SECTION_TITLE_HEIGHT + 8.0,
-        theme::PANEL_ACTION_BUTTON,
-        theme::PANEL_ACTION_BUTTON,
-    );
-    let details_open = app.props.pop.as_ref().is_some_and(|p| p.kind == super::effects::PopKind::TextDetails);
-    if widgets::icon_button(ui, tb, "type-details", crate::icons::Icon::StrokeSettings, details_open, "Type settings").clicked() {
-        app.props.pop = (!details_open).then(|| super::effects::PopState { kind: super::effects::PopKind::TextDetails, anchor: tb, ids: sel.to_vec() });
+    // ---- header: text styles (4 dots), as in Figma
+    let sb = pane.rect(theme::SECTION_TRAILING_X, -theme::SECTION_TITLE_HEIGHT + 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+    let styles_id = ui.id().with("typo-styles");
+    let styles_open = ui.data(|d| d.get_temp::<bool>(styles_id)).unwrap_or(false);
+    widgets::record(ui, "typo-styles", sb);
+    if widgets::icon_button(ui, sb, "typo-styles", Icon::Styles, styles_open, "Apply text style").clicked() {
+        ui.data_mut(|d| d.insert_temp(styles_id, !styles_open));
+    }
+    if styles_open {
+        let entries: Vec<(String, String)> =
+            crate::styles::style_entries(&app.doc, true).into_iter().map(|e| (e.key.clone(), app.doc.style_name(&e.key).to_string())).collect();
+        let items: Vec<MenuItem> = if entries.is_empty() {
+            vec![MenuItem::new("No text styles").disabled(true)]
+        } else {
+            entries.iter().map(|(_, n)| MenuItem::new(n.clone())).collect()
+        };
+        match popup_menu(ui.ctx(), styles_id.with("menu"), Pos2::new(sb.right() - 168.0, sb.bottom() + 4.0), 168.0, &items, Some(sb)) {
+            MenuResult::Picked(i) => {
+                ui.data_mut(|d| d.insert_temp(styles_id, false));
+                if let Some((key, _)) = entries.get(i) {
+                    app.apply_style(sel, key);
+                }
+            }
+            MenuResult::Closed => {
+                ui.data_mut(|d| d.insert_temp(styles_id, false));
+            }
+            MenuResult::Open => {}
+        }
     }
 
-    // "More type settings" toggle sits in the title row (the title was drawn by the caller).
-    let mb = pane.rect(theme::SECTION_TRAILING_X, -theme::SECTION_TITLE_HEIGHT + 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
-    let mr = ui.interact(mb, ui.id().with("typo-more-btn"), Sense::click());
-    if mr.hovered() || more {
-        ui.painter().rect_filled(mb, theme::cr(theme::RADIUS_MEDIUM), if more { theme::BG_TERTIARY } else { theme::BG_SECONDARY });
-    }
-    ui.painter().text(mb.center(), Align2::CENTER_CENTER, "\u{2026}", theme::font_body_strong(), if more { theme::ICON } else { theme::ICON_SECONDARY });
-    mr.clone().on_hover_text("More type settings");
-    if mr.clicked() {
-        ui.data_mut(|d| d.insert_temp(more_id, !more));
-    }
-
-    // ---- family
+    // ---- family (full width)
     let fam_label = sum.family.clone().unwrap_or_else(|| "Mixed".to_string());
     if let Some(f) = family_picker(ui, pane.full(0.0), &fam_label) {
         set_style(app, sel, |s| s.font_family = f.clone());
         app.fonts.load_for(&app.doc);
     }
-    row_end(pane);
+    pane.y += theme::FIELD_HEIGHT + 8.0;
 
-    // ---- weight + size
+    // ---- weight + size (the size has a presets menu, like Figma's combo box)
     let names: Vec<String> = WEIGHTS.iter().map(|w| w.0.to_string()).collect();
     let cur = sum.weight.map(weight_name).unwrap_or("Mixed");
     if let Some(i) = dropdown(ui, pane.col(0, 0.0), "font-weight", cur, &names) {
@@ -184,86 +157,89 @@ pub(super) fn section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId
         set_style(app, sel, |s| s.font_weight = w);
         app.fonts.load_for(&app.doc);
     }
-    let fs_r = pane.col(1, 0.0);
-    if let Some(v) = var_bind::numeric(app, ui, fs_r, sel, &["fontSize"], |ui| field::num_field(ui, fs_r, "font-size", Prefix::Text("S"), sum.size, "")) {
+    let col1 = pane.col(1, 0.0);
+    ui.painter().rect_filled(col1, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
+    let fs_r = Rect::from_min_max(col1.min, Pos2::new(col1.right() - 24.0, col1.bottom()));
+    if let Some(v) = var_bind::numeric(app, ui, fs_r, sel, &["fontSize"], |ui| field::num_field(ui, fs_r, "font-size", Prefix::None, sum.size, "")) {
         let v = v.max(1.0);
         set_style(app, sel, |s| s.font_size = v);
     }
-    row_end(pane);
+    const SIZES: [f32; 14] = [10., 11., 12., 13., 14., 16., 20., 24., 32., 36., 40., 48., 64., 96.];
+    let size_items: Vec<MenuItem> = SIZES.iter().map(|v| MenuItem::new(format!("{v}"))).collect();
+    let chev = Rect::from_min_max(Pos2::new(col1.right() - 24.0, col1.top()), col1.max);
+    if let Some(i) = menu_button(ui, chev, "font-size-presets", Icon::ChevronDown, &size_items) {
+        let v = SIZES[i];
+        set_style(app, sel, |s| s.font_size = v);
+    }
+    pane.y += theme::FIELD_HEIGHT + 8.0;
 
-    // ---- line height + letter spacing
+    // ---- captioned Line height + Letter spacing
+    caption_pair(ui, pane, "Line height", Some("Letter spacing"));
+    // Shown the way it is stored, as Figma does: a percentage stays "130%", pixels stay pixels.
+    let pct = matches!(sum.line_height, Some(LineHeight::Percent(_)));
     let lh = match sum.line_height {
+        Some(LineHeight::Percent(p)) => Some((p * 10.0).round() / 10.0),
         Some(l) => Some(
             richtext::line_height_px(l, sum.size.unwrap_or(t.style.font_size))
                 .unwrap_or_else(|| ((sum.size.unwrap_or(t.style.font_size) * 1.21) * 10.0).round() / 10.0),
         ),
         None => None,
     };
-    if let Some(v) = field::num_field(ui, pane.col(0, 0.0), "line-height", Prefix::Text("\u{2195}"), lh, "") {
+    if let Some(v) = field::num_field(ui, pane.col(0, 0.0), "line-height", Prefix::Icon(Icon::LineHeight), lh, if pct { "%" } else { "" }) {
         let v = v.max(1.0);
-        set_style(app, sel, |s| s.line_height = LineHeight::Pixels(v));
+        set_style(app, sel, |s| s.line_height = if pct { LineHeight::Percent(v) } else { LineHeight::Pixels(v) });
     }
-    if let Some(v) = field::num_field(ui, pane.col(1, 0.0), "letter-spacing", Prefix::Text("\u{2194}"), sum.letter_spacing, "") {
+    if let Some(v) = field::num_field(ui, pane.col(1, 0.0), "letter-spacing", Prefix::Icon(Icon::LetterSpacing), sum.letter_spacing, "") {
         set_style(app, sel, |s| s.letter_spacing = v);
     }
     row_end(pane);
 
-    // ---- alignment (paragraph level: always the base style)
+    // ---- Alignment: horizontal and vertical (paragraph level: always the base style), then
+    // the type settings button, as in Figma.
+    caption_pair(ui, pane, "Alignment", None);
+    let seg_w = theme::FIELD_WIDTH_HALF / 3.0;
     let cur = match t.style.align_h {
         TextAlignH::Left | TextAlignH::Justified => 0,
         TextAlignH::Center => 1,
         TextAlignH::Right => 2,
     };
-    if let Some(i) = segmented(
-        ui,
-        pane,
-        theme::SECTION_CONTENT_X,
-        "text-align",
-        &[crate::icons::Icon::TextLeft, crate::icons::Icon::TextCenter, crate::icons::Icon::TextRight],
-        Some(cur),
-    ) {
+    if let Some(i) =
+        super::properties::segmented_w(ui, pane, theme::SECTION_CONTENT_X, seg_w, "text-align", &[Icon::TextLeft, Icon::TextCenter, Icon::TextRight], Some(cur))
+    {
         let a = [TextAlignH::Left, TextAlignH::Center, TextAlignH::Right][i];
         set_base(app, sel, |s| s.align_h = a);
     }
-    // list buttons share the row
-    // the buttons show the list kind of the edited paragraphs (or of the whole layer)
-    let list_range = if in_session { app.canvas.text.as_ref().map(|s| s.range()) } else { Some(0..t.content.len()) };
-    let list_now = list_range.and_then(|r| richtext::list_kind_in(t, r)).map(|k| if k == ListKind::Bullet { 0 } else { 1 });
-    if let Some(i) = seg_text(ui, pane, theme::FIELD_COL_X[1], "list", &["\u{2022}", "1."], list_now, theme::SEGMENT_W) {
-        ts::text_command(app, ts::TextCmd::List(if i == 0 { ListKind::Bullet } else { ListKind::Numbered }));
+    let cur_v = match t.style.align_v {
+        TextAlignV::Top => 0,
+        TextAlignV::Center => 1,
+        TextAlignV::Bottom => 2,
+    };
+    if let Some(i) =
+        super::properties::segmented_w(ui, pane, theme::FIELD_COL_X[1], seg_w, "text-valign", &[Icon::TextTop, Icon::TextMiddle, Icon::TextBottom], Some(cur_v))
+    {
+        let a = [TextAlignV::Top, TextAlignV::Center, TextAlignV::Bottom][i];
+        set_base(app, sel, |s| s.align_v = a);
+    }
+    let tb = pane.rect(theme::SECTION_TRAILING_X, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+    let details_open = app.props.pop.as_ref().is_some_and(|p| p.kind == super::effects::PopKind::TextDetails);
+    widgets::record(ui, "type-details", tb);
+    if widgets::icon_button(ui, tb, "type-details", Icon::AlSettings, details_open, "Type settings").clicked() {
+        app.props.pop = (!details_open).then(|| super::effects::PopState { kind: super::effects::PopKind::TextDetails, anchor: tb, ids: sel.to_vec() });
     }
     row_end(pane);
+}
 
-    if more {
-        // ---- decoration + case
-        let dec = sum.decoration.map(|d| match d {
-            TextDecoration::None => 0,
-            TextDecoration::Underline => 1,
-            TextDecoration::Strikethrough => 2,
-        });
-        if let Some(i) = seg_text(ui, pane, theme::SECTION_CONTENT_X, "decoration", &["\u{2013}", "U", "S"], dec, theme::SEGMENT_W) {
-            let d = [TextDecoration::None, TextDecoration::Underline, TextDecoration::Strikethrough][i];
-            set_style(app, sel, |s| s.decoration = d);
-        }
-        let case = sum.case.and_then(|c| match c {
-            TextCase::Original => Some(0),
-            TextCase::Upper => Some(1),
-            TextCase::Lower => Some(2),
-            TextCase::Title => Some(3),
-            TextCase::SmallCaps => None,
-        });
-        if let Some(i) = seg_text(ui, pane, theme::FIELD_COL_X[1], "case", &["\u{2013}", "AG", "ag", "Ag"], case, theme::SEGMENT_W) {
-            let c = [TextCase::Original, TextCase::Upper, TextCase::Lower, TextCase::Title][i];
-            set_style(app, sel, |s| s.case = c);
-        }
-        row_end(pane);
-        let italic = sum.italic;
-        if let Some(i) = seg_text(ui, pane, theme::SECTION_CONTENT_X, "italic", &["Normal", "Italic"], italic.map(|b| b as usize), 48.0) {
-            set_style(app, sel, |s| s.italic = i == 1);
-            app.fonts.load_for(&app.doc);
-        }
-        row_end(pane);
+/// Small grey captions over the two field columns ("Line height" / "Letter spacing").
+fn caption_pair(ui: &Ui, pane: &mut Pane, left: &str, right: Option<&str>) {
+    let font = theme::font_small_medium();
+    let y = pane.rect(0.0, 0.0, 1.0, theme::SUBLABEL_HEIGHT).center().y;
+    let x0 = pane.rect(theme::FIELD_COL_X[0], 0.0, 1.0, 1.0).left();
+    ui.painter().text(Pos2::new(x0, y), Align2::LEFT_CENTER, crate::i18n::tr(left), font.clone(), theme::TEXT_SECONDARY);
+    if let Some(r) = right {
+        let x1 = pane.rect(theme::FIELD_COL_X[1], 0.0, 1.0, 1.0).left();
+        ui.painter().text(Pos2::new(x1, y), Align2::LEFT_CENTER, crate::i18n::tr(r), font, theme::TEXT_SECONDARY);
     }
+    pane.y += theme::SUBLABEL_HEIGHT + 4.0;
 }
 
 /// The Fill section of text layers: the text colour (`TextStyle::fills`, per character range
@@ -275,13 +251,34 @@ pub(super) fn fill_section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[N
     }
 }
 
+/// "+" in the text Fill header: gives text without a visible colour a black one.
+pub(super) fn add_fill(app: &mut App, sel: &[NodeId]) {
+    set_style(app, sel, |st| {
+        if !st.fills.iter().any(|p| p.visible) {
+            st.fills.insert(0, Paint::solid(Color::rgba(0, 0, 0, 255)));
+        }
+    });
+}
+
+/// The text colour row, drawn like every other paint row (Figma): one rounded field with the
+/// swatch, hex | opacity %, then the eye and minus buttons.
 fn color_row(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], sum: &Summary) {
-    let sw = pane.rect(theme::SWATCH_ROW_X, 4.0, theme::SWATCH_SIZE, theme::SWATCH_SIZE);
-    let hex_r = pane.rect(theme::SWATCH_ROW_X + theme::SWATCH_SIZE + 8.0, 0.0, 96.0, theme::FIELD_HEIGHT);
-    let op_r = pane.rect(theme::SWATCH_ROW_X + theme::SWATCH_SIZE + 8.0 + 96.0 + 4.0, 0.0, theme::OPACITY_FIELD_W, theme::FIELD_HEIGHT);
+    use super::properties::{PAINT_DIVIDER_X, PAINT_GROUP_W};
+    pane.y += 4.0;
+    let g = pane.rect(theme::SWATCH_ROW_X, 0.0, PAINT_GROUP_W, theme::FIELD_HEIGHT);
+    let sw = Rect::from_min_size(Pos2::new(g.left() + 4.0, g.center().y - theme::SWATCH_SIZE / 2.0), Vec2::splat(theme::SWATCH_SIZE));
+    let hex_r =
+        Rect::from_min_max(Pos2::new(g.left() + theme::FIELD_PREFIX_X + theme::FIELD_PREFIX_ICON, g.top()), Pos2::new(g.left() + PAINT_DIVIDER_X, g.bottom()));
+    let op_r = Rect::from_min_max(Pos2::new(g.left() + PAINT_DIVIDER_X + 1.0, g.top()), Pos2::new(g.right() - 16.0, g.bottom()));
+    let eye_r = pane.rect(theme::RIGHT_NAME_ACTION_X[1] - 1.0 + 4.0, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+    let minus_r = pane.rect(theme::SECTION_TRAILING_X, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+    ui.painter().rect_filled(g, theme::cr(theme::RADIUS_MEDIUM), theme::BG_SECONDARY);
+    let font = theme::font_body();
     let solid = sum.fills.as_deref().and_then(solid_of);
+    let mut shown = false;
     match (&sum.fills, solid) {
         (Some(_), Some((c, op))) => {
+            shown = true;
             let col = {
                 let f = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
                 Color32::from_rgba_unmultiplied(f(c.r), f(c.g), f(c.b), f(c.a * op))
@@ -289,16 +286,17 @@ fn color_row(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], sum: &
             widgets::swatch(ui.painter(), sw, col);
             widgets::record(ui, "text-sw", sw);
             widgets::record(ui, "text-hex", hex_r);
-            let swr = ui.interact(sw, ui.id().with("typo-sw"), Sense::click());
+            let swr = ui.interact(sw.expand(2.0), ui.id().with("typo-sw"), Sense::click());
             // A variable binds the whole layer's colour (key `fills/0`, as the renderer resolves it).
-            let field_r = Rect::from_min_max(hex_r.min, Pos2::new(op_r.left() - 4.0, hex_r.bottom()));
+            let field_r = Rect::from_min_max(hex_r.min, Pos2::new(g.right(), hex_r.bottom()));
             let bound = var_bind::pill_field(app, ui, field_r, sel, &["fills/0"]);
             if swr.clicked() && !bound {
                 open_picker(app, PickTarget::TextFill, col, sw, sel.to_vec());
             }
             if !bound {
-                if let Some(s) = field::text_input(ui, hex_r, "text-hex", &c.to_hex()) {
-                    if let Some(nc) = Color::from_hex(&s) {
+                widgets::vline(ui.painter(), g.left() + PAINT_DIVIDER_X, g.top(), g.bottom(), theme::BG);
+                if let Some(s) = field::edit_text(ui, hex_r, ui.id().with("text-hex"), &c.to_hex(), font.clone(), theme::TEXT, 0.0) {
+                    if let Some(nc) = Color::from_hex_input(&s) {
                         set_style(app, sel, |st| set_solid(st, Color { a: c.a, ..nc }, None));
                     }
                 }
@@ -306,21 +304,40 @@ fn color_row(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], sum: &
                 if !editing(app, sel) {
                     var_bind::hover_button(app, ui, hex_r, sel, &["fills/0"], VariableKind::Color);
                 }
-            }
-            if let Some(v) = field::num_field(ui, op_r, "text-op", Prefix::None, Some((op * 100.0).round()), "%") {
-                let o = (v / 100.0).clamp(0.0, 1.0);
-                set_style(app, sel, |st| set_solid(st, c, Some(o)));
+                let pct = format!("{}", (op * 100.0).round() as i32);
+                if let Some(s) = field::edit_text(ui, op_r, ui.id().with("text-op"), &pct, font.clone(), theme::TEXT, 8.0) {
+                    if let Some(v) = field::parse_number(&s) {
+                        let o = (v / 100.0).clamp(0.0, 1.0);
+                        set_style(app, sel, |st| set_solid(st, c, Some(o)));
+                    }
+                }
+                let pct_x = g.right() - 8.0 - widgets::text_width(ui.painter(), "%", &font);
+                widgets::text_on_baseline(ui.painter(), pct_x, widgets::centered_baseline(g, &font), "%", font.clone(), theme::TEXT_SECONDARY);
             }
         }
         (None, _) => {
             widgets::swatch(ui.painter(), sw, Color32::TRANSPARENT);
-            field::field_bg(ui, hex_r, ui.id().with("text-mixed"));
-            ui.painter().text(Pos2::new(hex_r.left() + 8.0, hex_r.center().y), Align2::LEFT_CENTER, "Mixed", theme::font_body(), theme::TEXT);
+            widgets::field_text(ui.painter(), hex_r, 0.0, 4.0, "Mixed", font.clone(), theme::TEXT);
         }
         _ => {
             widgets::swatch(ui.painter(), sw, Color32::TRANSPARENT);
-            field::field_bg(ui, hex_r, ui.id().with("text-other"));
-            ui.painter().text(Pos2::new(hex_r.left() + 8.0, hex_r.center().y), Align2::LEFT_CENTER, "Gradient / image", theme::font_body(), theme::TEXT);
+            widgets::field_text(ui.painter(), hex_r, 0.0, 4.0, "Gradient / image", font.clone(), theme::TEXT);
+        }
+    }
+    if shown {
+        if widgets::icon_button(ui, eye_r, "text-fill-eye", crate::icons::Icon::Eye, false, "Hide fill").clicked() {
+            set_style(app, sel, |st| {
+                if let Some(p) = st.fills.iter_mut().find(|p| p.visible) {
+                    p.visible = false;
+                }
+            });
+        }
+        if widgets::icon_button(ui, minus_r, "text-fill-minus", crate::icons::Icon::Minus, false, "Remove fill").clicked() {
+            set_style(app, sel, |st| {
+                if let Some(i) = st.fills.iter().position(|p| p.visible) {
+                    st.fills.remove(i);
+                }
+            });
         }
     }
     pane.y += theme::FIELD_HEIGHT + 8.0;
@@ -558,7 +575,7 @@ fn set_features(app: &mut App, sel: &[NodeId], changes: Vec<(&str, Option<u32>)>
 /// Rows of the Details popover for a font with `sets` stylistic sets.
 fn details_rows(sets: usize) -> f32 {
     let chips = if sets == 0 { 0 } else { 1 + sets.div_ceil(SETS_PER_ROW) };
-    (7 + chips + 7) as f32 + 0.25
+    (4 + 7 + chips + 7) as f32 + 0.25
 }
 
 /// The Details popover of the type settings: number styles, fractions, ligatures, stylistic sets and paragraph settings.
@@ -591,6 +608,65 @@ pub(super) fn details_popover(app: &mut App, ui: &mut Ui, region: Rect, st: &sup
             y.set(v + widgets::popover::ROW_H);
             v
         };
+
+        // ---- style: decoration, letter case, italic and lists (Figma keeps these here)
+        let decos = ["None", "Underline", "Strikethrough"];
+        let cur = match sum.decoration {
+            Some(TextDecoration::Underline) => 1,
+            Some(TextDecoration::Strikethrough) => 2,
+            _ => 0,
+        };
+        detail_row(ui, body, next(), "Decoration", false, |ui, r| {
+            let items = decos.map(String::from);
+            if let Some(i) = dropdown(ui, r, "det-deco", decos[cur], &items) {
+                let d = [TextDecoration::None, TextDecoration::Underline, TextDecoration::Strikethrough][i];
+                set_style(app, &ids, |s| s.decoration = d);
+            }
+        });
+        let cases = ["As typed", "Uppercase", "Lowercase", "Title case"];
+        let cur = match sum.case {
+            Some(TextCase::Upper) => 1,
+            Some(TextCase::Lower) => 2,
+            Some(TextCase::Title) => 3,
+            _ => 0,
+        };
+        detail_row(ui, body, next(), "Letter case", false, |ui, r| {
+            let items = cases.map(String::from);
+            if let Some(i) = dropdown(ui, r, "det-case", cases[cur], &items) {
+                let c = [TextCase::Original, TextCase::Upper, TextCase::Lower, TextCase::Title][i];
+                set_style(app, &ids, |s| s.case = c);
+            }
+        });
+        let styles = ["Normal", "Italic"];
+        let cur = usize::from(sum.italic.unwrap_or(false));
+        detail_row(ui, body, next(), "Style", false, |ui, r| {
+            let items = styles.map(String::from);
+            if let Some(i) = dropdown(ui, r, "det-italic", styles[cur], &items) {
+                set_style(app, &ids, |s| s.italic = i == 1);
+                app.fonts.load_for(&app.doc);
+            }
+        });
+        let lists = ["None", "Bulleted", "Numbered"];
+        let cur = match richtext::list_kind_in(&t, 0..t.content.len()) {
+            Some(ListKind::Bullet) => 1,
+            Some(_) => 2,
+            None => 0,
+        };
+        detail_row(ui, body, next(), "List", false, |ui, r| {
+            let items = lists.map(String::from);
+            if let Some(i) = dropdown(ui, r, "det-list", lists[cur], &items) {
+                if i != cur {
+                    // the command toggles: switching kinds or turning the current one off
+                    let kind = match (i, cur) {
+                        (1, _) => ListKind::Bullet,
+                        (2, _) => ListKind::Numbered,
+                        (_, 1) => ListKind::Bullet,
+                        _ => ListKind::Numbered,
+                    };
+                    ts::text_command(app, ts::TextCmd::List(kind));
+                }
+            }
+        });
 
         // ---- numbers
         let spacing = ["Default", "Tabular", "Proportional"];

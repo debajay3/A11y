@@ -99,9 +99,13 @@ fn line_height_semantics() {
 fn layout_grids() {
     let d = doc();
     let g = &find(&d, "Grids").kind.frame_props().unwrap().grids;
-    assert_eq!(g.len(), 2, "the invisible rows grid is dropped");
-    assert!(matches!(&g[0], LayoutGrid::Columns { count: 4, gutter, offset, color } if *gutter == 8.0 && *offset == 2.0 && (color.a - 0.1).abs() < 1e-6));
-    assert!(matches!(&g[1], LayoutGrid::Grid { size, .. } if *size == 10.0));
+    assert_eq!(g.len(), 3, "the invisible rows grid is kept, hidden");
+    let shown: Vec<&LayoutGrid> = g.iter().filter(|x| x.visible()).collect();
+    assert!(g.iter().any(|x| matches!(x, LayoutGrid::Rows { .. }) && !x.visible()));
+    assert!(
+        matches!(shown[0], LayoutGrid::Columns { count: 4, gutter, offset, color, .. } if *gutter == 8.0 && *offset == 2.0 && (color.a - 0.1).abs() < 1e-6)
+    );
+    assert!(matches!(shown[1], LayoutGrid::Grid { size, .. } if *size == 10.0));
 }
 
 #[test]

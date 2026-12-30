@@ -91,9 +91,9 @@ fn layout_grids(app: &App, p: &Painter, rect: ERect) {
         let quad = |x0: f32, y0: f32, x1: f32, y1: f32, col: Color32| {
             p.add(Shape::convex_polygon(vec![to_s(x0, y0), to_s(x1, y0), to_s(x1, y1), to_s(x0, y1)], col, Stroke::NONE));
         };
-        for g in &fp.grids {
+        for g in fp.grids.iter().filter(|g| g.visible()) {
             match g {
-                LayoutGrid::Grid { size, color } => {
+                LayoutGrid::Grid { size, color, .. } => {
                     // too dense to read: skip below 4 screen px per cell
                     if *size * z < 4.0 {
                         continue;
@@ -106,12 +106,12 @@ fn layout_grids(app: &App, p: &Painter, rect: ERect) {
                         p.line_segment([to_s(0.0, y), to_s(n.size.x, y)], stroke);
                     }
                 }
-                LayoutGrid::Columns { count, gutter, offset, color } => {
+                LayoutGrid::Columns { count, gutter, offset, color, .. } => {
                     for (x, cw) in stripes(*count, *gutter, *offset, n.size.x) {
                         quad(x, 0.0, x + cw, n.size.y, c32(color));
                     }
                 }
-                LayoutGrid::Rows { count, gutter, offset, color } => {
+                LayoutGrid::Rows { count, gutter, offset, color, .. } => {
                     for (y, rh) in stripes(*count, *gutter, *offset, n.size.y) {
                         quad(0.0, y, n.size.x, y + rh, c32(color));
                     }

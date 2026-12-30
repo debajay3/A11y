@@ -83,7 +83,7 @@ fn protection_row(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if resp.clicked() {
-        app.select_instances_of(id);
+        app.locate_instances(id);
     }
     pane.y += 22.0;
 }
@@ -123,7 +123,7 @@ fn instance_header(app: &mut App, ui: &mut Ui, pane: &mut Pane, inst: NodeId) {
         }
         pane.y += 26.0;
     }
-    section_sep(ui, pane, false);
+    pane.y += 4.0; // the property rows follow without a divider, as in Figma
 
     if let Some(anchor) = app.ui.inst_menu {
         let changed = has_changes(app, inst);
@@ -180,6 +180,7 @@ fn instance_props(app: &mut App, ui: &mut Ui, pane: &mut Pane, inst: NodeId) {
     let defs = prop_defs(&app.doc, comp);
     let nested = exposed_copies(&app.doc, inst);
     if defs.is_empty() && nested.is_empty() {
+        pane.y += 8.0;
         section_sep(ui, pane, false);
         return;
     }
@@ -207,7 +208,7 @@ fn instance_props(app: &mut App, ui: &mut Ui, pane: &mut Pane, inst: NodeId) {
             prop_control(app, ui, pane, n, def, &format!("{name}/"));
         }
     }
-    pane.y += 4.0;
+    pane.y += theme::SECTION_BOTTOM_PAD;
     section_sep(ui, pane, false);
 }
 
@@ -407,7 +408,7 @@ fn slot_section(app: &mut App, ui: &mut Ui, pane: &mut Pane, slot: NodeId) {
             MenuResult::Open => {}
         }
     }
-    pane.y += 4.0;
+    pane.y += theme::SECTION_BOTTOM_PAD;
     section_sep(ui, pane, false);
 }
 
@@ -451,6 +452,24 @@ fn prop_add_menu(app: &mut App, ui: &mut Ui, owner: NodeId) {
 
 const ROW_H: f32 = 28.0;
 
+/// True when some layer of the component (any variant of a set) is bound to property `name`.
+/// Variant properties always count as used.
+pub(crate) fn prop_used(doc: &a11y_doc::Document, owner: NodeId, def: &a11y_doc::ComponentPropDef) -> bool {
+    if matches!(def.kind, PropKind::Variant { .. }) {
+        return true;
+    }
+    let mut stack = vec![owner];
+    while let Some(id) = stack.pop() {
+        let Some(n) = doc.get(id) else { continue };
+        if n.component.bindings.values().any(|v| *v == def.name) {
+            return true;
+        }
+        // a nested instance's own property values can also point at it (exposed/linked)
+        stack.extend(n.children.iter().copied());
+    }
+    false
+}
+
 /// Properties of a main component or set: pill rows "◇ Size · Small, Medium". Double-click
 /// renames, hover shows edit and delete, drag reorders, right-click opens the row menu.
 fn component_props(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
@@ -487,6 +506,16 @@ fn component_props(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
             pane.y += ROW_H;
             continue;
         }
+        // Figma: a property no layer uses gets a "!" after the row, "Not used within component".
+        let unused = !prop_used(&app.doc, owner, def);
+        let r = if unused { Rect::from_min_max(r.min, Pos2::new(r.right() - 26.0, r.bottom())) } else { r };
+        if unused {
+            let warn = Rect::from_min_size(Pos2::new(r.right() + 4.0, r.top()), Vec2::new(22.0, r.height()));
+            widgets::record(ui, &format!("propunused:{}", def.name), warn);
+            let wr = ui.interact(warn, ui.id().with(("prop-unused", &def.name)), Sense::hover());
+            icons::paint(ui.painter(), Icon::NotUsed, warn.center(), 13.0, if wr.hovered() { theme::ICON } else { theme::ICON_SECONDARY });
+            wr.on_hover_text(crate::i18n::tr("Not used within component"));
+        }
         let resp = ui.interact(r.expand2(Vec2::new(0.0, 2.0)), ui.id().with(("prop-row", &def.name)), Sense::click_and_drag());
         let hot = resp.hovered() || dragging.as_deref() == Some(def.name.as_str());
         {
@@ -505,7 +534,7 @@ fn component_props(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
         }
         // Hover controls: edit property and delete (variant properties come from the variants).
         let edit_r = Rect::from_min_size(Pos2::new(r.right() - 48.0, r.top()), Vec2::new(22.0, r.height()));
-        let del_r = Rect::from_min_size(Pos2::new(r.right() + 4.0, r.top()), Vec2::new(22.0, r.height()));
+        let del_r = Rect::from_min_size(Pos2::new(r.right() + 4.0 + if unused { 26.0 } else { 0.0 }, r.top()), Vec2::new(22.0, r.height()));
         widgets::record(ui, &format!("propedit:{}", def.name), edit_r);
         widgets::record(ui, &format!("propdel:{}", def.name), del_r);
         let pointer_in = ui.rect_contains_pointer(r.union(del_r));
@@ -620,7 +649,7 @@ fn component_props(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
         }
     }
     prop_add_menu(app, ui, owner);
-    pane.y += 4.0;
+    pane.y += theme::SECTION_BOTTOM_PAD;
     protection_row(app, ui, pane, id);
     section_sep(ui, pane, false);
 }
@@ -677,7 +706,7 @@ fn current_variant(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
         sublabel(ui, pane, "Another variant has the same property values.");
     }
     prop_add_menu(app, ui, set);
-    pane.y += 4.0;
+    pane.y += theme::SECTION_BOTTOM_PAD;
     protection_row(app, ui, pane, id);
     section_sep(ui, pane, false);
 }
@@ -685,9 +714,11 @@ fn current_variant(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
 // ---------------------------------------------------------------- layers inside a main component
 
 /// The component a layer's property controls apply to, if the layer sits in a main component.
-pub(super) fn layer_owner(doc: &Document, id: NodeId) -> Option<NodeId> {
+pub(crate) fn layer_owner(doc: &Document, id: NodeId) -> Option<NodeId> {
     let n = doc.get(id)?;
-    if is_linked(n) || matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_)) {
+    // Copies inside an instance follow their main; an instance placed in a main component (an
+    // icon, say) is a layer of that component like any other.
+    if (is_linked(n) && !is_top_instance(n)) || matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_)) {
         return None;
     }
     let comp = enclosing_component(doc, n.parent?)?;
@@ -791,7 +822,7 @@ fn layer_controls(app: &mut App, ui: &mut Ui, pane: &mut Pane, id: NodeId) {
         any = true;
     }
     if any {
-        pane.y += 4.0;
+        pane.y += theme::SECTION_BOTTOM_PAD;
         section_sep(ui, pane, false);
     }
 }

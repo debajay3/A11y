@@ -192,6 +192,7 @@ pub fn call<H: Host>(host: &mut H, name: &str, args: Value) -> Result<Value, Str
                 return Err("cannot delete the last page".into());
             }
             let id = n.id;
+            in_use_guard(host.doc(), id)?;
             // `Command::Remove` walks up to the parent to splice the node out, and a
             // page root has none — it fails with `NotFound(id)`. `RemovePage` is the
             // page-shaped edit: it drops the id from `Document::pages` and the subtree
@@ -223,6 +224,7 @@ pub fn call<H: Host>(host: &mut H, name: &str, args: Value) -> Result<Value, Str
                 return Err("page roots cannot be deleted by this tool".into());
             }
             let id = n.id;
+            in_use_guard(host.doc(), id)?;
             host.exec(Command::Remove { id })?;
             Ok(json!({"node_id":id,"deleted":true}))
         }
@@ -1112,6 +1114,22 @@ pub fn tools() -> Vec<Value> {
     out
 }
 
+/// The editor never deletes a main component that instances elsewhere still use (on this page
+/// or another); agents get the same protection: nothing is removed and the error says why.
+fn in_use_guard(doc: &Document, id: NodeId) -> Result<(), String> {
+    let in_use = a11y_doc::components_in_use(doc, &[id]);
+    if in_use.is_empty() {
+        return Ok(());
+    }
+    let uses: usize = in_use.iter().map(|(_, n)| n).sum();
+    let names: Vec<String> = in_use.iter().filter_map(|(c, _)| doc.get(*c).map(|n| format!("\"{}\"", n.name))).collect();
+    Err(format!(
+        "cannot delete: main component {} is still used by {uses} instance{} outside it; delete or detach those instances first",
+        names.join(", "),
+        if uses == 1 { "" } else { "s" }
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1180,6 +1198,27 @@ mod tests {
         assert!(e.doc.get(NodeId(id)).is_none());
         e.call("a11y_undo", json!({})).unwrap();
         assert!(e.doc.get(NodeId(id)).is_some());
+    }
+    #[test]
+    fn agents_cannot_delete_a_main_component_or_page_still_in_use() {
+        let mut e = Engine::default();
+        // a component on its own page, used on the first page
+        let page2 = e.call("a11y_create_page", json!({"name":"Library"})).unwrap();
+        let page2 = page2["page_id"].as_u64().or_else(|| page2["page"]["id"].as_u64()).or_else(|| page2["node"]["id"].as_u64()).expect("page id");
+        let frame = e.call("a11y_create_node", json!({"parent_id":page2,"kind":"frame","name":"Button"})).unwrap()["node"]["id"].as_u64().unwrap();
+        e.call("a11y_create_component", json!({"node_id":frame})).unwrap();
+        e.call("a11y_create_instance", json!({"component_id":frame,"parent_id":1})).unwrap();
+        let err = e.call("a11y_delete_node", json!({"node_id":frame})).unwrap_err();
+        assert!(err.contains("still used"), "{err}");
+        assert!(e.doc.get(NodeId(frame)).is_some(), "the main stays");
+        let err = e.call("a11y_delete_page", json!({"node_id":page2})).unwrap_err();
+        assert!(err.contains("still used"), "{err}");
+        assert!(e.doc.pages.contains(&NodeId(page2)), "the page stays");
+        // once the instance is gone, both can go
+        let inst = *e.doc.get(NodeId(1)).unwrap().children.last().unwrap();
+        e.call("a11y_delete_node", json!({"node_id":inst.0})).unwrap();
+        e.call("a11y_delete_page", json!({"node_id":page2})).unwrap();
+        assert!(e.doc.get(NodeId(frame)).is_none());
     }
     #[test]
     fn invalid_mutations_leave_document_and_history_unchanged() {

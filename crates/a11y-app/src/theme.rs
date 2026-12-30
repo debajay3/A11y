@@ -50,8 +50,6 @@ pub const TEXT_TERTIARY: Color32 = rgba(0xFFFFFF, 0x66);
 pub const TEXT_DISABLED: Color32 = rgba(0xFFFFFF, 0x66);
 pub const TEXT_BRAND: Color32 = rgb(0x7CC4F8);
 pub const TEXT_COMPONENT: Color32 = rgb(0xD1A8FF);
-/// Component set outline (Figma #9747FF, dashed).
-pub const CANVAS_COMPONENT_SET_BORDER: Color32 = rgb(0x9747FF);
 /// Satisfied check (slot limits).
 pub const TEXT_SUCCESS: Color32 = rgb(0x14AE5C);
 /// Warning (slot limits, delete protection).
@@ -93,6 +91,12 @@ pub const CHECKER_B: Color32 = rgb(0xCCCCCC);
 // canvas overlays
 pub const CANVAS_SELECTION: Color32 = rgb(0x0D99FF);
 pub const CANVAS_COMPONENT: Color32 = rgb(0x9747FF);
+/// Component purple on a light canvas too close to it (lavender): darker.
+pub const CANVAS_COMPONENT_ON_LIGHT: Color32 = rgb(0x5B1BB8);
+/// Component purple on a dark canvas too close to it (deep purple): lighter.
+pub const CANVAS_COMPONENT_ON_DARK: Color32 = rgb(0xD5B8FF);
+/// Below this contrast with the page colour the component purple is swapped for one of the above.
+pub const COMPONENT_MIN_CONTRAST: f32 = 2.5;
 pub const CANVAS_HANDLE_FILL: Color32 = rgb(0xFFFFFF);
 pub const CANVAS_SIZE_BADGE_TEXT: Color32 = rgb(0xFFFFFF);
 pub const CANVAS_LABEL: Color32 = rgba(0x000000, 0x80);
@@ -254,6 +258,9 @@ pub const RIGHT_NAME_ACTION_X: [f32; 3] = [153.0, 181.0, 209.0];
 /// Chevron half of the header's split "Create component" button.
 pub const SPLIT_CHEVRON_W: f32 = 16.0;
 pub const SECTION_TITLE_HEIGHT: f32 = 40.0;
+/// Space after a section's last 24px row (which brings 4px of its own) before the divider:
+/// Figma leaves 16px.
+pub const SECTION_BOTTOM_PAD: f32 = 12.0;
 pub const SECTION_CONTENT_X: f32 = 17.0;
 pub const SECTION_CONTENT_W: f32 = 184.0;
 pub const SECTION_TRAILING_X: f32 = 209.0;
@@ -541,7 +548,8 @@ pub const DEFAULT_STROKE: u32 = 0x000000;
 pub const DEFAULT_FRAME_FILL: u32 = 0xFFFFFF;
 pub const DEFAULT_SHAPE_FILL: u32 = 0xD9D9D9;
 pub const AUTO_LAYOUT_SPACING: f32 = 10.0;
-pub const AUTO_LAYOUT_PADDING: f32 = 10.0;
+/// Figma-like: adding auto layout keeps the content flush (no padding).
+pub const AUTO_LAYOUT_PADDING: f32 = 0.0;
 pub const PASTE_OFFSET: f32 = 10.0;
 
 /// Applies the Figma-like dark visuals to egui so any stock widget we do use

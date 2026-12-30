@@ -326,7 +326,7 @@ pub fn parse_css(s: &str, keep_alpha: u8) -> Option<[u8; 4]> {
         };
         return Some([rgb[0], rgb[1], rgb[2], a]);
     }
-    let c = Color::from_hex(t)?;
+    let c = Color::from_hex_input(t)?;
     let u = to_u8(c, 1.0);
     // #RRGGBBAA carries its own alpha; plain hex keeps the current one.
     Some([u[0], u[1], u[2], if t.trim_start_matches('#').len() == 8 { u[3] } else { keep_alpha }])
@@ -393,12 +393,14 @@ pub struct State {
     pub sel: usize,
     /// True while a dropdown of the panel is open (outside clicks must not close the picker).
     pub menu_open: bool,
+    /// How far the panel was dragged by its header from where it opened (Figma lets you move it).
+    pub offset: Vec2,
 }
 
 impl State {
     pub fn new(p: &Paint) -> Self {
         let rgba = active_rgba(p, 0);
-        Self { tab: Tab::Custom, fmt: Fmt::Hex, source: 0, hsv: Hsva::from_srgba_unmultiplied(rgba), sel: 0, menu_open: false }
+        Self { tab: Tab::Custom, fmt: Fmt::Hex, source: 0, hsv: Hsva::from_srgba_unmultiplied(rgba), sel: 0, menu_open: false, offset: Vec2::ZERO }
     }
 
     /// Re-derives HSV from `rgba` unless it is what the HSV already encodes (keeps the hue
@@ -667,7 +669,17 @@ pub fn show(ui: &mut Ui, pos: Pos2, st: &mut State, paint: &mut Paint, env: &Env
         p.rect_filled(rect, theme::cr(theme::RADIUS_LARGE), theme::BG);
         p.rect_stroke(rect, theme::cr(theme::RADIUS_LARGE), Stroke::new(1.0, theme::ELEVATION_400_RING), StrokeKind::Inside);
     }
-    // ---- header: tabs, +, close
+    // ---- header: tabs, +, close. The header's empty space drags the panel around; it is
+    // created before the tabs and buttons, so they stay on top of it.
+    let header = Rect::from_min_size(rect.min, Vec2::new(W, HEADER_H));
+    super::record(ui, "picker-header", header);
+    let hr = ui.interact(header, ui.id().with("picker-move"), Sense::drag());
+    if hr.hovered() || hr.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    if hr.dragged() {
+        st.offset += hr.drag_delta();
+    }
     let mut tab_x = rect.left() + 8.0;
     let tab_font = theme::font_body_strong();
     for (t, label) in [(Tab::Custom, "Custom"), (Tab::Libraries, "Libraries")] {

@@ -7,7 +7,7 @@ use crate::theme;
 use crate::widgets::field;
 use crate::widgets::menu::{dropdown, popup_menu, MenuItem, MenuResult};
 use crate::widgets::{self, elide};
-use a11y_doc::{Document, ExportConstraint, ExportFileFormat, ExportPreset, NodeId, Rect as DRect};
+use a11y_doc::{Document, ExportConstraint, ExportFileFormat, ExportPreset, NodeId, NodeKind, Rect as DRect};
 use a11y_export::{ExportFormat, ExportScale, ExportSetting};
 use egui::{Align2, Id, Pos2, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2};
 use std::collections::HashMap;
@@ -28,6 +28,8 @@ pub enum CopyKind {
     Png,
     Svg,
     Css,
+    /// The characters of the text layers in the selection (Figma's "Copy as text").
+    Text,
 }
 
 pub const COPY_ITEMS: [(CopyKind, &str); 3] = [(CopyKind::Png, "Copy as PNG"), (CopyKind::Svg, "Copy as SVG"), (CopyKind::Css, "Copy as CSS")];
@@ -440,12 +442,31 @@ pub fn copy_as(app: &mut App, node: NodeId, kind: CopyKind) {
                 cb.set_text(a11y_export::css_for(&app.export_doc(), node)).map_err(|e| e.to_string())?;
                 Ok("Copied as CSS")
             }
+            CopyKind::Text => {
+                let text = text_of(&app.doc, node);
+                if text.is_empty() {
+                    return Err("No text to copy".into());
+                }
+                cb.set_text(text).map_err(|e| e.to_string())?;
+                Ok("Copied as text")
+            }
         }
     })();
     match result {
         Ok(msg) => app.show_toast(msg, false),
         Err(e) => app.show_toast(format!("Copy failed: {e}"), true),
     }
+}
+
+/// The characters of every text layer at or under `node`, one layer per line, in layer order.
+pub fn text_of(doc: &Document, node: NodeId) -> String {
+    let mut lines = Vec::new();
+    doc.walk(node, |n, _| {
+        if let NodeKind::Text(t) = &n.kind {
+            lines.push(t.content.clone());
+        }
+    });
+    lines.join("\n")
 }
 
 /// Writes every selected layer with its own export rows. One file asks for a

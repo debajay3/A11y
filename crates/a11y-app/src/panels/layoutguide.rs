@@ -2,7 +2,7 @@
 //! (`FrameProps::grids`) of the selected frame. Grids are drawn over the frame
 //! on the canvas (View > Layout guides, Ctrl+Shift+4).
 
-use super::properties::{open_picker, row_end, section_sep, title, Pane, PickTarget};
+use super::properties::{open_picker, row_end, section_sep, Pane, PickTarget};
 use crate::app::App;
 use crate::icons::Icon;
 use crate::theme;
@@ -35,9 +35,9 @@ fn kind_index(g: &LayoutGrid) -> usize {
 /// A grid of kind `k` (0 grid, 1 columns, 2 rows) with Figma-like defaults, keeping `color`.
 pub fn default_grid(k: usize, color: Color) -> LayoutGrid {
     match k {
-        0 => LayoutGrid::Grid { size: 10.0, color },
-        1 => LayoutGrid::Columns { count: 5, gutter: 20.0, offset: 0.0, color },
-        _ => LayoutGrid::Rows { count: 5, gutter: 20.0, offset: 0.0, color },
+        0 => LayoutGrid::Grid { size: 10.0, color, visible: true },
+        1 => LayoutGrid::Columns { count: 5, gutter: 20.0, offset: 0.0, color, visible: true },
+        _ => LayoutGrid::Rows { count: 5, gutter: 20.0, offset: 0.0, color, visible: true },
     }
 }
 
@@ -65,7 +65,7 @@ fn c32(c: &Color) -> Color32 {
 
 pub(super) fn section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], grids: &[LayoutGrid]) {
     section_sep(ui, pane, false);
-    if title(ui, pane, "Layout guide", Some(Icon::Plus), grids.is_empty()) {
+    if super::properties::add_title(ui, pane, "Layout guide", Some(Icon::Plus), grids.is_empty()) {
         // first a square grid, later ones columns (Figma's order of defaults)
         let k = if grids.is_empty() { 0 } else { 1 };
         edit_grids(app, sel, |g| g.push(default_grid(k, red())));
@@ -74,10 +74,22 @@ pub(super) fn section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId
         let dd = pane.rect(theme::SECTION_CONTENT_X, 0.0, 128.0, theme::FIELD_HEIGHT);
         let names = KINDS.map(String::from);
         if let Some(k) = dropdown(ui, dd, ("lg-kind", i), KINDS[kind_index(g)], &names) {
-            let new = default_grid(k, color_of(g));
+            let mut new = default_grid(k, color_of(g));
+            new.set_visible(g.visible());
             edit_grids(app, sel, |gs| {
                 if let Some(slot) = gs.get_mut(i) {
                     *slot = new.clone();
+                }
+            });
+        }
+        // Figma: an eye next to the minus hides the guide on the canvas without removing it.
+        let eye = pane.rect(theme::RIGHT_NAME_ACTION_X[1] - 1.0 + 4.0, 0.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
+        widgets::record(ui, &format!("lg-eye:{i}"), eye);
+        let shown = g.visible();
+        if widgets::icon_button(ui, eye, ("lg-eye", i), if shown { Icon::Eye } else { Icon::EyeOff }, false, if shown { "Hide" } else { "Show" }).clicked() {
+            edit_grids(app, sel, |gs| {
+                if let Some(slot) = gs.get_mut(i) {
+                    slot.set_visible(!shown);
                 }
             });
         }
@@ -141,7 +153,7 @@ pub(super) fn section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId
             open_picker(app, PickTarget::GridColor(i), c32(&col), sw, sel.to_vec());
         }
         if let Some(s) = field::text_input(ui, hex_r, ("lg-hex", i), &Color { a: 1.0, ..col }.to_hex()) {
-            if let Some(nc) = Color::from_hex(&s) {
+            if let Some(nc) = Color::from_hex_input(&s) {
                 edit_grids(app, sel, |gs| {
                     if let Some(slot) = gs.get_mut(i) {
                         *slot = with_color(slot, Color { a: col.a, ..nc });

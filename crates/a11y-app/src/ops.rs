@@ -1548,8 +1548,8 @@ mod tests {
         let gn = app.doc.get(g).unwrap();
         assert!(gn.kind.frame_props().unwrap().auto_layout.is_some());
         assert_eq!(gn.children, vec![ids[0], ids[2]]);
-        // 10 padding + 50 + 10 spacing + 50 + 10 padding
-        assert_eq!(gn.size.x, 130.0);
+        // no padding (Figma): 50 + 10 spacing + 50
+        assert_eq!(gn.size.x, 110.0);
     }
 
     #[test]

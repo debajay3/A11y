@@ -368,8 +368,8 @@ pub fn variant_layer_label(name: &str) -> String {
     if pairs.is_empty() || pairs.len() != name.split(',').count() {
         return name.to_string();
     }
-    // Figma's layers panel: the first property with its name, the rest as values only.
-    pairs.iter().enumerate().map(|(i, (k, v))| if i == 0 { format!("{k}={v}") } else { v.clone() }).collect::<Vec<_>>().join(", ")
+    // Figma's layers panel: a variant reads as its values only ("Default", "Small, Primary").
+    pairs.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>().join(", ")
 }
 
 /// Update a variant from either its compact label or its full property tuple.
@@ -558,31 +558,37 @@ pub fn create_component(doc: &mut Document, node: NodeId) -> Command {
         NodeKind::Group | NodeKind::Section | NodeKind::BooleanOp(_) if !matches!(n.kind, NodeKind::BooleanOp(_)) => {
             Command::Update { node: Box::new(Node { kind: NodeKind::Component(FrameProps::default()), ..n }) }
         }
+        // Combining variants detaches an instance into a standalone component.
         NodeKind::Instance { .. } => {
             let mut c = Ctx::new(doc);
             detach_into(&mut c, node, true);
             c.finish(doc)
         }
-        _ => {
-            let Some(parent) = n.parent else { return nothing() };
-            let index = doc.get(parent).and_then(|p| p.children.iter().position(|c| *c == node)).unwrap_or(0);
-            let wid = doc.alloc_id();
-            let mut w = Node::new(wid, NodeKind::Component(FrameProps::default()));
-            w.name = n.name.clone();
-            w.transform = n.transform;
-            w.size = n.size;
-            w.constraints = n.constraints;
-            w.layout_child = n.layout_child;
-            let mut inner = n;
-            inner.transform = Affine::IDENTITY;
-            inner.layout_child = LayoutChild::default();
-            Command::Batch(vec![
-                Command::Insert { parent, index, nodes: vec![w] },
-                Command::Reparent { id: node, parent: wid, index: 0 },
-                Command::Update { node: Box::new(inner) },
-            ])
-        }
+        _ => wrap_in_component(doc, node),
     }
+}
+
+/// Wraps `node` in a new main component of the same box (Figma's "Create component" on a
+/// shape, text or instance: an instance stays a nested instance inside it).
+pub fn wrap_in_component(doc: &mut Document, node: NodeId) -> Command {
+    let Some(n) = doc.get(node).cloned() else { return nothing() };
+    let Some(parent) = n.parent else { return nothing() };
+    let index = doc.get(parent).and_then(|p| p.children.iter().position(|c| *c == node)).unwrap_or(0);
+    let wid = doc.alloc_id();
+    let mut w = Node::new(wid, NodeKind::Component(FrameProps::default()));
+    w.name = n.name.clone();
+    w.transform = n.transform;
+    w.size = n.size;
+    w.constraints = n.constraints;
+    w.layout_child = n.layout_child;
+    let mut inner = n;
+    inner.transform = Affine::IDENTITY;
+    inner.layout_child = LayoutChild::default();
+    Command::Batch(vec![
+        Command::Insert { parent, index, nodes: vec![w] },
+        Command::Reparent { id: node, parent: wid, index: 0 },
+        Command::Update { node: Box::new(inner) },
+    ])
 }
 
 /// Instantiates `component` under `parent`, with its origin at `at` (parent
@@ -923,6 +929,27 @@ fn apply_reference(r: &Node, n: &mut Node, top: bool, values: &BTreeMap<String, 
                 b.max_lines = a.max_lines;
                 b.paragraph = a.paragraph.clone();
                 b.direction = a.direction;
+            }
+            continue;
+        }
+        // A top instance keeps how it sits in its own parent (absolute position, Fill / Hug /
+        // Fixed): the main's placement in *its* parent says nothing about the instance's.
+        if top && f == OverrideField::Layout {
+            let keep = n.layout_child;
+            copy_field(f, r, n);
+            n.layout_child = keep;
+            continue;
+        }
+        // Filling its auto-layout parent, a top instance keeps the size the layout gave it on
+        // that axis instead of snapping back to the main's.
+        if top && f == OverrideField::Size && (n.layout_child.horizontal == Sizing::Fill || n.layout_child.vertical == Sizing::Fill) {
+            let keep = n.size;
+            copy_field(f, r, n);
+            if n.layout_child.horizontal == Sizing::Fill {
+                n.size.x = keep.x;
+            }
+            if n.layout_child.vertical == Sizing::Fill {
+                n.size.y = keep.y;
             }
             continue;
         }
@@ -2704,9 +2731,9 @@ mod tests {
 
     #[test]
     fn variant_layer_labels_read_like_figma() {
-        assert_eq!(variant_layer_label("Ischecked=True, Device=Mobile"), "Ischecked=True, Mobile");
-        assert_eq!(variant_layer_label("Property 1=Frame 2, device=True"), "Property 1=Frame 2, True");
-        assert_eq!(variant_layer_label("State=Hover"), "State=Hover");
+        assert_eq!(variant_layer_label("Ischecked=True, Device=Mobile"), "True, Mobile");
+        assert_eq!(variant_layer_label("Property 1=Frame 2, device=True"), "Frame 2, True");
+        assert_eq!(variant_layer_label("State=Hover"), "Hover");
         assert_eq!(variant_layer_label("Not a variant name"), "Not a variant name");
     }
 
@@ -2817,7 +2844,7 @@ mod tests {
         let c = rename_variant_layer(&f.d, big, "Ischecked=True, Tablet").unwrap();
         apply(&mut f.d, c);
         assert_eq!(f.d.get(big).unwrap().name, "Ischecked=True, Device=Tablet");
-        assert_eq!(variant_layer_label(&f.d.get(big).unwrap().name), "Ischecked=True, Tablet");
+        assert_eq!(variant_layer_label(&f.d.get(big).unwrap().name), "True, Tablet");
         assert!(rename_variant_layer(&f.d, big, "Wrong=True, Mobile").is_none());
     }
 
