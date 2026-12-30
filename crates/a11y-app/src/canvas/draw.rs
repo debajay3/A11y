@@ -11,13 +11,27 @@ use a11y_doc::NodeKind;
 use egui::{Align2, Color32, Painter, Pos2, Stroke, StrokeKind, Vec2 as EV};
 use std::time::Duration;
 
-fn sel_color(app: &App, id: NodeId) -> Color32 {
-    match app.doc.get(id).map(|n| &n.kind) {
-        Some(NodeKind::Component(_) | NodeKind::ComponentSet(_) | NodeKind::Instance { .. }) => theme::CANVAS_COMPONENT,
-        // Layers inside an instance share the instance's purple.
-        Some(_) if app.doc.get(id).is_some_and(|n| n.component.source.is_some()) => theme::CANVAS_COMPONENT,
-        _ => theme::CANVAS_SELECTION,
+/// Selection and hover colour: purple for components, instances and every layer inside one
+/// (a main component's children too, as in Figma); blue for everything else.
+pub(crate) fn sel_color(app: &App, id: NodeId) -> Color32 {
+    if in_component(&app.doc, id) {
+        theme::CANVAS_COMPONENT
+    } else {
+        theme::CANVAS_SELECTION
     }
+}
+
+/// True for a component, set or instance, and for any layer nested inside one.
+pub(crate) fn in_component(doc: &a11y_doc::Document, id: NodeId) -> bool {
+    let mut cur = Some(id);
+    for _ in 0..256 {
+        let Some(n) = cur.and_then(|c| doc.get(c)) else { return false };
+        if matches!(n.kind, NodeKind::Component(_) | NodeKind::ComponentSet(_) | NodeKind::Instance { .. }) || n.component.source.is_some() {
+            return true;
+        }
+        cur = n.parent;
+    }
+    false
 }
 
 fn page_is_light(app: &App) -> bool {

@@ -1688,3 +1688,15 @@ fn adding_auto_layout_keeps_no_padding() {
     let g = s.app().doc.get(kids[0]).unwrap().parent.unwrap();
     assert_eq!(s.app().doc.get(g).unwrap().kind.frame_props().unwrap().auto_layout.unwrap().padding, [0.0; 4]);
 }
+
+#[test]
+fn layers_inside_a_main_component_select_in_purple() {
+    let mut s = Sim::with(Options { select: Some("Hero".into()), ..Default::default() });
+    let hero = s.by_name("Hero");
+    assert_eq!(crate::canvas::draw::sel_color(s.app(), hero), crate::theme::CANVAS_SELECTION);
+    s.mods = ctrl_alt();
+    s.key(Key::K);
+    s.mods = Modifiers::NONE;
+    // Hero now sits inside the main component: its outline, handles and size badge turn purple
+    assert_eq!(crate::canvas::draw::sel_color(s.app(), hero), crate::theme::CANVAS_COMPONENT);
+}
