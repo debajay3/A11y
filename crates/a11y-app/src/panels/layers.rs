@@ -427,7 +427,7 @@ pub fn show(app: &mut App, ui: &mut Ui, region: Rect) {
                     app.layers.rename_seen = false;
                 }
             } else {
-                // Variants read like Figma's layers panel: `Ischecked=True, Mobile`.
+                // Variants read like Figma's layers panel: values only, `True, Mobile`.
                 let compact = filter.is_none() && a11y_doc::set_of_variant(&app.doc, node.id).is_some();
                 let label = compact.then(|| a11y_doc::variant_layer_label(&node.name));
                 let label = label.as_deref().unwrap_or(&node.name);

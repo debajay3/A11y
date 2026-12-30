@@ -119,14 +119,31 @@ pub(crate) fn title(ui: &mut Ui, pane: &mut Pane, text: &str, action: Option<Ico
     clicked
 }
 
+/// [`title`] for a section that is empty: as in Figma, the whole header row highlights on hover
+/// and a click on it adds the first item, same as "+". Returns true for either.
+pub(crate) fn add_title(ui: &mut Ui, pane: &mut Pane, text: &str, action: Option<Icon>, empty: bool) -> bool {
+    let row = pane.rect(0.0, 0.0, theme::RIGHT_PANEL_WIDTH - 1.0, theme::SECTION_TITLE_HEIGHT);
+    let mut clicked = false;
+    if empty {
+        widgets::record(ui, &format!("title-row:{text}"), row);
+        // created before the header buttons, so they still sit on top of it
+        let r = ui.interact(row, ui.id().with(("title-row", text)), Sense::click());
+        if r.hovered() {
+            ui.painter().rect_filled(row.shrink2(Vec2::new(8.0, 4.0)), theme::cr(theme::RADIUS_MEDIUM), theme::BG_HOVER);
+        }
+        clicked = r.clicked();
+    }
+    title(ui, pane, text, action, empty) || clicked
+}
+
 /// Fill / Stroke section header: title, the styles button (4 dots) and "+". Returns true when
-/// "+" was clicked.
+/// "+" (or the empty header row) was clicked.
 pub(crate) fn paint_title(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], text: &str, stroke: bool, dim: bool) -> bool {
-    title(ui, pane, text, None, dim);
+    let row_clicked = add_title(ui, pane, text, None, dim);
     let y = -theme::SECTION_TITLE_HEIGHT + 8.0;
     let plus = pane.rect(theme::SECTION_TRAILING_X, y, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
     let styles = pane.rect(theme::SECTION_TRAILING_X - 28.0, y, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
-    let clicked = widgets::icon_button(ui, plus, ("title-action", text), Icon::Plus, false, "").clicked();
+    let clicked = widgets::icon_button(ui, plus, ("title-action", text), Icon::Plus, false, "").clicked() || row_clicked;
     let open = app.props.styles_menu == Some(stroke);
     if widgets::icon_button(ui, styles, ("title-styles", text), Icon::Styles, open, "Apply style").clicked() {
         app.props.styles_menu = (!open).then_some(stroke);
@@ -336,7 +353,7 @@ fn page_section(app: &mut App, ui: &mut Ui, pane: &mut Pane) {
     }
     let hex_r = Rect::from_min_max(Pos2::new(g.left() + theme::PAGE_HEX_X, g.top()), Pos2::new(g.left() + theme::PAGE_DIVIDER_X, g.bottom()));
     if let Some(s) = field::edit_text(ui, hex_r, hex_id, &bg.to_hex(), theme::font_body(), theme::TEXT, 0.0) {
-        if let Some(c) = Color::from_hex(&s) {
+        if let Some(c) = Color::from_hex_input(&s) {
             let page = app.page;
             app.edit_nodes(&[page], |n| n.kind = NodeKind::Page { background: Color { a: bg.a, ..c } });
         }
@@ -605,7 +622,7 @@ fn selection_colors_section(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[
             open_picker(app, PickTarget::SelColor(rgb), to_c32(*c, 1.0), sw, sel.to_vec());
         }
         if let Some(s) = field::text_input(ui, hex_r, ("selhex", i), &c.to_hex()) {
-            if let Some(nc) = Color::from_hex(&s) {
+            if let Some(nc) = Color::from_hex_input(&s) {
                 app.replace_selection_color(sel, *c, nc);
             }
         }
@@ -868,7 +885,6 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
         Create,
         FrameSel,
         ConvertSlot,
-        ApplySwap,
         Mask,
         MultiEdit,
         AddVariant,
@@ -890,7 +906,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     } else if is_inst {
         // The source link is below the swap dropdown. Reset lives in More.
     } else if nested_inst {
-        btns.push((Hdr::ApplySwap, Icon::SwapProp, "Apply instance swap property", false));
+        // "Apply instance swap property" sits in the Appearance header, as in Figma.
         if app.multi_edit_available() {
             btns.push((Hdr::MultiEdit, Icon::MultiEdit, "Multi-edit variants (Q)", app.ui.multi_edit));
         }
@@ -915,7 +931,9 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     // Buttons right-aligned on the 28px grid; the split "Create component" also has a chevron.
     let n_btn = btns.len();
     let slot_x = |i: usize| theme::RIGHT_NAME_ACTION_X[2] - 28.0 * (n_btn - 1 - i) as f32;
-    let split = btns.first().is_some_and(|b| b.0 == Hdr::Create);
+    // Figma: one layer gets a plain "Create component" button; the chevron with "Create
+    // multiple components" / "Create component set" only appears for several layers.
+    let split = multi && btns.first().is_some_and(|b| b.0 == Hdr::Create);
     let first_x = slot_x(0) - if split { theme::SPLIT_CHEVRON_W + 4.0 } else { 0.0 };
     let name_w = (first_x - theme::RIGHT_NAME_FIELD_X - 8.0).min(theme::RIGHT_NAME_FIELD_W);
     let name_r = pane.rect(theme::RIGHT_NAME_FIELD_X - 1.0, 0.0, name_w, theme::FIELD_HEIGHT);
@@ -1028,7 +1046,7 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
     for (i, (what, icon, tip, on)) in btns.iter().enumerate() {
         let shift = if split && i == 0 { theme::SPLIT_CHEVRON_W + 4.0 } else { 0.0 };
         let r = pane.rect(slot_x(i) - 1.0 - shift, header_y - pane.y, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
-        if *what == Hdr::Create {
+        if *what == Hdr::Create && split {
             let cr = pane.rect(
                 slot_x(0) - 1.0 - 4.0 + theme::PANEL_ACTION_BUTTON - theme::SPLIT_CHEVRON_W,
                 header_y - pane.y,
@@ -1038,16 +1056,11 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
             create_component_menu(app, ui, cr, r);
         }
         widgets::record(ui, &format!("hdr:{tip}"), r);
-        if *what == Hdr::ApplySwap {
-            super::components::apply_prop_button(app, ui, r, sel[0], OverrideField::MainComponent);
-            continue;
-        }
         if widgets::icon_button(ui, r, ("hdr", i), *icon, *on, tip).clicked() {
             match what {
                 Hdr::Create => app.create_single_component(),
                 Hdr::FrameSel => app.group_selection(true),
                 Hdr::ConvertSlot => app.toggle_slot(),
-                Hdr::ApplySwap => {}
                 Hdr::Mask => app.edit_nodes(sel, |n| n.is_mask = !on),
                 Hdr::MultiEdit => app.toggle_multi_edit(),
                 Hdr::AddVariant => {
@@ -1361,6 +1374,12 @@ fn selection_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId]) {
                 theme::PANEL_ACTION_BUTTON,
             );
             super::components::apply_prop_button(app, ui, link, sel[0], OverrideField::Visible);
+            // An instance (an icon, say) inside a main component: apply an instance swap
+            // property from here, as in Figma.
+            if matches!(n0.kind, NodeKind::Instance { .. }) {
+                let swap = Rect::from_min_size(link.min - Vec2::new(theme::PANEL_ACTION_BUTTON + 4.0, 0.0), link.size());
+                super::components::apply_prop_button(app, ui, swap, sel[0], OverrideField::MainComponent);
+            }
         }
 
         if has_radius || is_text {
@@ -2040,7 +2059,9 @@ fn auto_layout_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], a
             widgets::record(ui, &format!("al-align:{row}{col}"), c);
             let resp = ui.interact(c, ui.id().with(("al-cell", row, col)), Sense::click());
             let p = ui.painter();
-            let on = row == sel_row && col == sel_col && a.primary_align != LayoutAlign::SpaceBetween;
+            // Space between ("Auto" gap) lights the whole line of cells along the main axis.
+            let spread = a.primary_align == LayoutAlign::SpaceBetween;
+            let on = if spread { (if vertical { col } else { row }) == cross_i } else { row == sel_row && col == sel_col };
             if on {
                 // Bars show how children line up.
                 for k in 0..3 {
@@ -2057,11 +2078,20 @@ fn auto_layout_ui(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], a
             } else {
                 p.circle_filled(c.center(), if resp.hovered() { 2.0 } else { 1.2 }, theme::TEXT_TERTIARY);
             }
-            if resp.clicked() {
-                let (m, x) = if vertical { (row, col) } else { (col, row) };
-                let la = [LayoutAlign::Start, LayoutAlign::Center, LayoutAlign::End];
+            let (m, x) = if vertical { (row, col) } else { (col, row) };
+            let la = [LayoutAlign::Start, LayoutAlign::Center, LayoutAlign::End];
+            if resp.double_clicked() {
+                // Figma: a double-click switches to space between (and back again).
                 update_al(app, sel, |al| {
-                    al.primary_align = la[m];
+                    al.primary_align = if spread { la[m] } else { LayoutAlign::SpaceBetween };
+                    al.counter_align = la[x];
+                });
+            } else if resp.clicked() {
+                update_al(app, sel, |al| {
+                    // a single click inside the lit line keeps space between and moves the cross axis
+                    if !(spread && al.primary_align == LayoutAlign::SpaceBetween) {
+                        al.primary_align = la[m];
+                    }
                     al.counter_align = la[x];
                 });
             }
@@ -2287,7 +2317,7 @@ pub(crate) fn paint_rows(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[Nod
             }
             PaintKind::Solid(c) => {
                 if let Some(s) = field::edit_text(ui, hex_r, hex_id, &c.to_hex(), font.clone(), theme::TEXT, 0.0) {
-                    if let Some(nc) = Color::from_hex(&s) {
+                    if let Some(nc) = Color::from_hex_input(&s) {
                         if animated {
                             crate::motion::inspector::edit_prop(app, sel, anim_prop, |cur| {
                                 a11y_doc::motion::AnimValue::Color(Color { a: cur.color().map_or(c.a, |o| o.a), ..nc })
@@ -2517,8 +2547,10 @@ pub(crate) fn picker_popup(app: &mut App, ui: &mut Ui, region: Rect) {
     let env = picker::Env { paint_types, sources: &pk.sources, styles: &styles, can_add_style: paint_types };
     let h = picker::panel_height(&env, picker::mode_of(&pk.paint.kind), pk.state.tab, pk.state.source);
     let screen = ctx.content_rect();
-    let x = (region.left() - picker::W).max(screen.left() + 8.0);
-    let y = (pk.anchor.top() - 8.0).min(screen.bottom() - h - 16.0).max(screen.top() + 8.0);
+    // where it opens, moved by however far its header was dragged, kept on screen
+    let x = ((region.left() - picker::W).max(screen.left() + 8.0) + pk.state.offset.x).clamp(screen.left(), (screen.right() - picker::W).max(screen.left()));
+    let y = ((pk.anchor.top() - 8.0).min(screen.bottom() - h - 16.0).max(screen.top() + 8.0) + pk.state.offset.y)
+        .clamp(screen.top(), (screen.bottom() - 40.0).max(screen.top()));
     let mut out = picker::Out::default();
     let mut panel = Rect::NOTHING;
     egui::Area::new(egui::Id::new("color-picker")).order(egui::Order::Foreground).fixed_pos(Pos2::new(x, y)).show(&ctx, |ui| {

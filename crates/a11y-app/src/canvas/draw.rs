@@ -15,7 +15,7 @@ use std::time::Duration;
 /// (a main component's children too, as in Figma); blue for everything else.
 pub(crate) fn sel_color(app: &App, id: NodeId) -> Color32 {
     if in_component(&app.doc, id) {
-        theme::CANVAS_COMPONENT
+        component_color(app)
     } else {
         theme::CANVAS_SELECTION
     }
@@ -32,6 +32,54 @@ pub(crate) fn in_component(doc: &a11y_doc::Document, id: NodeId) -> bool {
         cur = n.parent;
     }
     false
+}
+
+/// The page's background colour.
+fn page_bg(app: &App) -> Color32 {
+    match app.doc.get(app.page).map(|n| &n.kind) {
+        Some(NodeKind::Page { background }) => {
+            let f = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            Color32::from_rgb(f(background.r), f(background.g), f(background.b))
+        }
+        _ => Color32::WHITE,
+    }
+}
+
+/// Figma's component purple, adapted to the canvas: when the page colour is too close to it
+/// (a purple or lavender canvas), a darker purple on light pages and a lighter one on dark
+/// pages, so component outlines, labels and set borders stay readable.
+pub(crate) fn component_color(app: &App) -> Color32 {
+    adapt_component_color(page_bg(app))
+}
+
+pub(crate) fn adapt_component_color(bg: Color32) -> Color32 {
+    let base = theme::CANVAS_COMPONENT;
+    if contrast(base, bg) >= theme::COMPONENT_MIN_CONTRAST {
+        return base;
+    }
+    let (dark, light) = (theme::CANVAS_COMPONENT_ON_LIGHT, theme::CANVAS_COMPONENT_ON_DARK);
+    if contrast(dark, bg) >= contrast(light, bg) {
+        dark
+    } else {
+        light
+    }
+}
+
+/// WCAG contrast ratio of two colours (1 = same, 21 = black on white).
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let lum = |c: Color32| {
+        let ch = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
 fn page_is_light(app: &App) -> bool {
@@ -140,7 +188,7 @@ pub fn overlays(app: &App, ui: &Ui, rect: ERect) {
             let world = app.doc.world_transform(id);
             let (w, h) = (n.size.x, n.size.y);
             let pts = [v2(0., 0.), v2(w, 0.), v2(w, h), v2(0., h), v2(0., 0.)].map(|v| to_s(world.apply(v)));
-            let st = egui::Stroke::new(1.0, theme::CANVAS_COMPONENT_SET_BORDER);
+            let st = egui::Stroke::new(1.0, component_color(app));
             // Fixed screen-space dashes, so the border looks the same at every zoom level.
             p.with_clip_rect(clip).extend(egui::Shape::dashed_line(&pts, st, 6.0, 4.0));
         }
@@ -237,7 +285,7 @@ pub fn overlays(app: &App, ui: &Ui, rect: ERect) {
         }
         // "+" under a component set: adds a variant (component spec 02A).
         if let Some((r, _)) = add_variant_button(app, rect) {
-            p.rect_filled(r, theme::cr(4), theme::CANVAS_COMPONENT);
+            p.rect_filled(r, theme::cr(4), component_color(app));
             let k = r.width() * 0.28;
             p.line_segment([r.center() - EV::new(k, 0.0), r.center() + EV::new(k, 0.0)], Stroke::new(2.0, Color32::WHITE));
             p.line_segment([r.center() - EV::new(0.0, k), r.center() + EV::new(0.0, k)], Stroke::new(2.0, Color32::WHITE));

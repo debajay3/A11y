@@ -296,7 +296,7 @@ fn color_row(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], sum: &
             if !bound {
                 widgets::vline(ui.painter(), g.left() + PAINT_DIVIDER_X, g.top(), g.bottom(), theme::BG);
                 if let Some(s) = field::edit_text(ui, hex_r, ui.id().with("text-hex"), &c.to_hex(), font.clone(), theme::TEXT, 0.0) {
-                    if let Some(nc) = Color::from_hex(&s) {
+                    if let Some(nc) = Color::from_hex_input(&s) {
                         set_style(app, sel, |st| set_solid(st, Color { a: c.a, ..nc }, None));
                     }
                 }

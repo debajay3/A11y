@@ -1003,6 +1003,7 @@ mod motion_timeline;
 mod proto;
 mod proto_motion;
 mod proto_vars;
+mod review_board;
 mod svg;
 mod typography;
 mod variables;
@@ -1418,7 +1419,7 @@ fn layer_sync_purple_components_inside_frame() {
         nodes.push(id);
     }
     inspect_layers(&mut s, &[nodes[2]]);
-    for (name, color) in [("Buttons", theme::TEXT_COMPONENT), ("State=On", theme::TEXT_COMPONENT), ("Surface", theme::TEXT_COMPONENT)] {
+    for (name, color) in [("Buttons", theme::TEXT_COMPONENT), ("On", theme::TEXT_COMPONENT), ("Surface", theme::TEXT_COMPONENT)] {
         assert!(s.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(t) if t.pos.x<320. && t.galley.text()==name && t.override_text_color.unwrap_or(t.fallback_color)==color)),"layer {name}");
     }
     inspect_layers(&mut s, &[nodes[1]]);
@@ -1575,8 +1576,8 @@ fn layer_component_branch_selection_and_labels() {
     let last = s.rect_of(&format!("layer-row-{}", ids[2].0));
     assert!(s.shapes.iter().any(|item| matches!(&item.shape,egui::Shape::Rect(r) if r.rect==row.shrink2(Vec2::new(6.,0.)) && r.fill==theme::BG_SELECTED)));
     assert!(s.shapes.iter().any(|item| matches!(&item.shape,egui::Shape::Rect(r) if r.rect.contains(last.center()) && r.fill==theme::BG_SELECTED_SECONDARY)));
-    // Variants show the first property with its name, as in Figma's layers panel.
-    for label in ["Property 1=Variant2", "Content"] {
+    // Variants show their values only, as in Figma's layers panel.
+    for label in ["Variant2", "Content"] {
         assert!(s.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(t) if t.pos.x<320. && t.galley.text()==label && t.override_text_color.unwrap_or(t.fallback_color)==theme::TEXT_COMPONENT)),"{label}");
     }
     assert_eq!(s.app().doc.get(ids[1]).unwrap().name, "Property 1=Variant2");

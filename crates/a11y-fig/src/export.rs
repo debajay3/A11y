@@ -127,12 +127,12 @@ fn effect(e: &Effect) -> Value {
 
 fn grid(g: &LayoutGrid) -> Value {
     match g {
-        LayoutGrid::Grid { size, color } => json!({"pattern": "GRID", "sectionSize": n(*size), "visible": true, "color": col(*color)}),
-        LayoutGrid::Columns { count, gutter, offset, color } => {
-            json!({"pattern": "COLUMNS", "count": count, "gutterSize": n(*gutter), "offset": n(*offset), "visible": true, "color": col(*color), "alignment": "STRETCH"})
+        LayoutGrid::Grid { size, color, visible } => json!({"pattern": "GRID", "sectionSize": n(*size), "visible": visible, "color": col(*color)}),
+        LayoutGrid::Columns { count, gutter, offset, color, visible } => {
+            json!({"pattern": "COLUMNS", "count": count, "gutterSize": n(*gutter), "offset": n(*offset), "visible": visible, "color": col(*color), "alignment": "STRETCH"})
         }
-        LayoutGrid::Rows { count, gutter, offset, color } => {
-            json!({"pattern": "ROWS", "count": count, "gutterSize": n(*gutter), "offset": n(*offset), "visible": true, "color": col(*color), "alignment": "STRETCH"})
+        LayoutGrid::Rows { count, gutter, offset, color, visible } => {
+            json!({"pattern": "ROWS", "count": count, "gutterSize": n(*gutter), "offset": n(*offset), "visible": visible, "color": col(*color), "alignment": "STRETCH"})
         }
     }
 }

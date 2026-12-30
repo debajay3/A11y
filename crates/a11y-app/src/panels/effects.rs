@@ -1,7 +1,7 @@
 //! Effects section of the inspector: the "+" menu, one row per effect (type dropdown,
 //! settings button, eye, minus) and the settings popovers for every effect type.
 
-use super::properties::{open_picker, title, Pane, PickTarget};
+use super::properties::{open_picker, Pane, PickTarget};
 use crate::app::App;
 use crate::icons::Icon;
 use crate::theme;
@@ -122,10 +122,10 @@ pub fn convert(e: &Effect, kind: usize) -> Effect {
 
 /// "Effects" header with the "+" button (a `bg_selected` tile while its menu is open) and the menu.
 fn header(app: &mut App, ui: &mut Ui, pane: &mut Pane, sel: &[NodeId], empty: bool) {
-    title(ui, pane, "Effects", None, empty);
+    let row_clicked = super::properties::add_title(ui, pane, "Effects", None, empty);
     let btn = pane.rect(theme::SECTION_TRAILING_X, -theme::SECTION_TITLE_HEIGHT + 8.0, theme::PANEL_ACTION_BUTTON, theme::PANEL_ACTION_BUTTON);
     let open = app.props.fx_menu;
-    if widgets::icon_button(ui, btn, "fx-add", Icon::Plus, open, "").clicked() {
+    if widgets::icon_button(ui, btn, "fx-add", Icon::Plus, open, "").clicked() || row_clicked {
         // Figma: "+" adds a drop shadow straight away; its row's dropdown changes the kind.
         let seed = app.doc.nodes.len() as u32 + 1;
         let e = default_effect(1, seed);
@@ -288,7 +288,7 @@ fn color_row(app: &mut App, ui: &mut Ui, r: Rect, key: (usize, u8), c: Color, ta
         open_picker(app, target, c32, sw, ids.to_vec());
     }
     if let Some(s) = field::edit_text(ui, hex_r, id.with("hex"), &c.to_hex(), theme::font_body(), theme::TEXT, 0.0) {
-        if let Some(nc) = Color::from_hex(&s) {
+        if let Some(nc) = Color::from_hex_input(&s) {
             out = Some(Color { a: c.a, ..nc });
         }
     }

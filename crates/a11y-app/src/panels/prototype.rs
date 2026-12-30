@@ -137,7 +137,7 @@ fn background_section(app: &mut App, ui: &mut Ui, pane: &mut Pane) {
         open_picker(app, PickTarget::PageBg, c32, sw, vec![app.page]);
     }
     if let Some(s) = field::text_input(ui, hex_r, "proto-bg-hex", &bg.to_hex()) {
-        if let Some(c) = Color::from_hex(&s) {
+        if let Some(c) = Color::from_hex_input(&s) {
             let page = app.page;
             app.edit_nodes(&[page], |n| n.kind = NodeKind::Page { background: Color { a: bg.a, ..c } });
         }
@@ -671,7 +671,7 @@ pub(super) fn action_params(app: &mut App, ui: &mut Ui, pane: &mut Pane, node: N
                     Color32::from_rgba_unmultiplied((bg.r * 255.0) as u8, (bg.g * 255.0) as u8, (bg.b * 255.0) as u8, (bg.a * 255.0) as u8),
                 );
                 if let Some(s) = field::text_input(ui, hex, ("pop-bg-hex", ai), &bg.to_hex()) {
-                    if let Some(c) = Color::from_hex(&s) {
+                    if let Some(c) = Color::from_hex_input(&s) {
                         *background = Some(Color { a: bg.a, ..c });
                     }
                 }

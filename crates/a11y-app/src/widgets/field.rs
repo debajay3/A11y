@@ -144,6 +144,7 @@ pub fn num_field(ui: &mut Ui, rect: Rect, key: impl crate::widgets::Key, prefix:
     let text_rect = Rect::from_min_max(Pos2::new(rect.left() + pw, rect.top()), Pos2::new((rect.right() - suffix_w).max(rect.left() + pw), rect.bottom()));
     let hint = Some(("Mixed", theme::TEXT_SECONDARY));
     let pad = if has_prefix { 0.0 } else { theme::FIELD_PLAIN_X };
+    let stepped = arrow_step(ui, id, value);
     let committed = edit_text_hint(ui, text_rect, id, &display, font.clone(), theme::TEXT, pad, hint);
     if !suffix.is_empty() && (value.is_some() || ui.memory(|m| m.has_focus(id))) {
         let shown = if ui.memory(|m| m.has_focus(id)) { ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| display.clone()) } else { display.clone() };
@@ -153,7 +154,34 @@ pub fn num_field(ui: &mut Ui, rect: Rect, key: impl crate::widgets::Key, prefix:
             super::text_on_baseline(&p.with_clip_rect(rect), x, b, suffix.trim_start(), font, theme::TEXT_SECONDARY);
         }
     }
-    committed.and_then(|s| parse_number(&s)).or(scrubbed)
+    stepped.or(committed.and_then(|s| parse_number(&s))).or(scrubbed)
+}
+
+/// Figma: Up/Down in a focused number field changes the value by 1 (10 with Shift) and applies
+/// it at once, keeping the field focused with the new value selected.
+fn arrow_step(ui: &mut Ui, id: Id, value: Option<f32>) -> Option<f32> {
+    if !ui.memory(|m| m.has_focus(id)) {
+        return None;
+    }
+    let (up, down, shift) = ui.input_mut(|i| {
+        let shift = i.modifiers.shift;
+        let m = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+        (i.consume_key(m, egui::Key::ArrowUp), i.consume_key(m, egui::Key::ArrowDown), shift)
+    });
+    if !up && !down {
+        return None;
+    }
+    let typed = ui.data(|d| d.get_temp::<String>(id)).and_then(|t| parse_number(&t));
+    let base = typed.or(value).unwrap_or(0.0);
+    let step = if shift { 10.0 } else { 1.0 };
+    let v = if up { base + step } else { base - step };
+    let v = (v * 100.0).round() / 100.0;
+    ui.data_mut(|d| d.insert_temp(id, fmt_num(v)));
+    // keep the whole value selected, like Figma
+    let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(fmt_num(v).chars().count()))));
+    state.store(ui.ctx(), id);
+    Some(v)
 }
 
 /// Context-data key that is true while any numeric label is being scrubbed;

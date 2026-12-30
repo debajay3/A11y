@@ -169,6 +169,8 @@ pub enum Icon {
     Ok,
     /// Information row.
     Info,
+    /// Circle with "!": a component property not used within the component.
+    NotUsed,
     /// Move up.
     ChevronUp,
     /// Auto layout on (title toggle).
@@ -368,6 +370,7 @@ impl Icon {
         Icon::Warning,
         Icon::Ok,
         Icon::Info,
+        Icon::NotUsed,
         Icon::ChevronUp,
         Icon::AutoLayout,
         Icon::WrapToggle,
@@ -537,6 +540,7 @@ impl Icon {
             Icon::Warning => "triangle-alert",
             Icon::Ok => "circle-check",
             Icon::Info => "info",
+            Icon::NotUsed => "circle-alert",
             Icon::ChevronUp => "chevron-up",
             Icon::AutoLayout => "layout-panel-left",
             Icon::WrapToggle => "a11y-wrap",
@@ -696,6 +700,7 @@ lucide!(
     "triangle-alert",
     "circle-check",
     "info",
+    "circle-alert",
     "chevron-up",
     "layout-panel-left",
     "square-mouse-pointer",
@@ -852,7 +857,7 @@ mod tests {
         for i in Icon::ALL {
             assert!(seen.insert(*i), "{i:?} listed twice");
         }
-        assert_eq!(seen.len(), 164);
+        assert_eq!(seen.len(), 165);
     }
 
     #[test]

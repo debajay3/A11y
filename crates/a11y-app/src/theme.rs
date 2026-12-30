@@ -50,8 +50,6 @@ pub const TEXT_TERTIARY: Color32 = rgba(0xFFFFFF, 0x66);
 pub const TEXT_DISABLED: Color32 = rgba(0xFFFFFF, 0x66);
 pub const TEXT_BRAND: Color32 = rgb(0x7CC4F8);
 pub const TEXT_COMPONENT: Color32 = rgb(0xD1A8FF);
-/// Component set outline (Figma #9747FF, dashed).
-pub const CANVAS_COMPONENT_SET_BORDER: Color32 = rgb(0x9747FF);
 /// Satisfied check (slot limits).
 pub const TEXT_SUCCESS: Color32 = rgb(0x14AE5C);
 /// Warning (slot limits, delete protection).
@@ -93,6 +91,12 @@ pub const CHECKER_B: Color32 = rgb(0xCCCCCC);
 // canvas overlays
 pub const CANVAS_SELECTION: Color32 = rgb(0x0D99FF);
 pub const CANVAS_COMPONENT: Color32 = rgb(0x9747FF);
+/// Component purple on a light canvas too close to it (lavender): darker.
+pub const CANVAS_COMPONENT_ON_LIGHT: Color32 = rgb(0x5B1BB8);
+/// Component purple on a dark canvas too close to it (deep purple): lighter.
+pub const CANVAS_COMPONENT_ON_DARK: Color32 = rgb(0xD5B8FF);
+/// Below this contrast with the page colour the component purple is swapped for one of the above.
+pub const COMPONENT_MIN_CONTRAST: f32 = 2.5;
 pub const CANVAS_HANDLE_FILL: Color32 = rgb(0xFFFFFF);
 pub const CANVAS_SIZE_BADGE_TEXT: Color32 = rgb(0xFFFFFF);
 pub const CANVAS_LABEL: Color32 = rgba(0x000000, 0x80);

@@ -1201,7 +1201,7 @@ pub(super) fn value_cell(app: &mut App, ui: &mut Ui, cell: Rect, v: &Variable, m
                 app.vars.cell_picker = Some(CellPicker { var: v.id.clone(), mode: mode.to_string(), color: to_c32(*c), anchor: sw, before: fr.view.clone() });
             }
             if let Some(s) = field::edit_text(ui, hex_text, eid, &c.to_hex(), theme::font_body(), theme::TEXT, 0.0) {
-                if let Some(nc) = Color::from_hex(&s) {
+                if let Some(nc) = Color::from_hex_input(&s) {
                     fr.work.set_value(&v.id, mode, VariableValue::Color(Color { a: if s.trim_start_matches('#').len() == 8 { nc.a } else { c.a }, ..nc }));
                 }
             }

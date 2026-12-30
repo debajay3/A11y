@@ -211,12 +211,23 @@ impl App {
             tx.cancel(&mut self.doc);
             return;
         }
+        // Figma: a set that would get an automatic name ("Frame 8") is named "Component N".
+        let auto = |n: &str| is_auto_name(n) || n.strip_prefix("Component ").is_some_and(|v| v.trim().parse::<u32>().is_ok());
+        let set_name = self.next_component_name();
         let cmd = combine_as_variants(&mut self.doc, &comps);
         if !self.push_cmd(&mut tx, cmd) {
             tx.cancel(&mut self.doc);
             return;
         }
         let set = comps.first().and_then(|c| self.doc.get(*c)).and_then(|n| n.parent);
+        if let Some(set) = set {
+            let rename = self.doc.get(set).is_some_and(|n| auto(&n.name) || n.name == "Component set");
+            if rename {
+                if let Some(n) = tx.ed.node(&mut self.doc, set) {
+                    n.name = set_name;
+                }
+            }
+        }
         self.run_tx(tx);
         if let Some(set) = set {
             self.selection = vec![set];

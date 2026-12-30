@@ -368,8 +368,8 @@ pub fn variant_layer_label(name: &str) -> String {
     if pairs.is_empty() || pairs.len() != name.split(',').count() {
         return name.to_string();
     }
-    // Figma's layers panel: the first property with its name, the rest as values only.
-    pairs.iter().enumerate().map(|(i, (k, v))| if i == 0 { format!("{k}={v}") } else { v.clone() }).collect::<Vec<_>>().join(", ")
+    // Figma's layers panel: a variant reads as its values only ("Default", "Small, Primary").
+    pairs.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>().join(", ")
 }
 
 /// Update a variant from either its compact label or its full property tuple.
@@ -2731,9 +2731,9 @@ mod tests {
 
     #[test]
     fn variant_layer_labels_read_like_figma() {
-        assert_eq!(variant_layer_label("Ischecked=True, Device=Mobile"), "Ischecked=True, Mobile");
-        assert_eq!(variant_layer_label("Property 1=Frame 2, device=True"), "Property 1=Frame 2, True");
-        assert_eq!(variant_layer_label("State=Hover"), "State=Hover");
+        assert_eq!(variant_layer_label("Ischecked=True, Device=Mobile"), "True, Mobile");
+        assert_eq!(variant_layer_label("Property 1=Frame 2, device=True"), "Frame 2, True");
+        assert_eq!(variant_layer_label("State=Hover"), "Hover");
         assert_eq!(variant_layer_label("Not a variant name"), "Not a variant name");
     }
 
@@ -2844,7 +2844,7 @@ mod tests {
         let c = rename_variant_layer(&f.d, big, "Ischecked=True, Tablet").unwrap();
         apply(&mut f.d, c);
         assert_eq!(f.d.get(big).unwrap().name, "Ischecked=True, Device=Tablet");
-        assert_eq!(variant_layer_label(&f.d.get(big).unwrap().name), "Ischecked=True, Tablet");
+        assert_eq!(variant_layer_label(&f.d.get(big).unwrap().name), "True, Tablet");
         assert!(rename_variant_layer(&f.d, big, "Wrong=True, Mobile").is_none());
     }
 

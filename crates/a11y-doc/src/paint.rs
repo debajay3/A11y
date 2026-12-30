@@ -35,6 +35,22 @@ impl Color {
             _ => None,
         }
     }
+    /// A colour typed into a hex field, Figma-style: [`Color::from_hex`] plus the short forms,
+    /// one digit for a grey (`F` → `FFFFFF`) and two that repeat (`AB` → `ABABAB`).
+    pub fn from_hex_input(s: &str) -> Option<Self> {
+        let t = s.trim().trim_start_matches('#');
+        match t.len() {
+            1 => {
+                let v = t.chars().next()?.to_digit(16)? as u8 * 17;
+                Some(Self::rgb(v, v, v))
+            }
+            2 => {
+                let v = u8::from_str_radix(t, 16).ok()?;
+                Some(Self::rgb(v, v, v))
+            }
+            _ => Self::from_hex(t),
+        }
+    }
     pub fn to_hex(&self) -> String {
         let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         format!("{:02X}{:02X}{:02X}", c(self.r), c(self.g), c(self.b))
@@ -372,7 +388,49 @@ pub struct TextRun {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum LayoutGrid {
-    Grid { size: f32, color: Color },
-    Columns { count: u32, gutter: f32, offset: f32, color: Color },
-    Rows { count: u32, gutter: f32, offset: f32, color: Color },
+    Grid {
+        size: f32,
+        color: Color,
+        /// Shown on the canvas (the eye in the Layout guide row). Older files have none: shown.
+        #[serde(default = "grid_shown", skip_serializing_if = "is_shown")]
+        visible: bool,
+    },
+    Columns {
+        count: u32,
+        gutter: f32,
+        offset: f32,
+        color: Color,
+        #[serde(default = "grid_shown", skip_serializing_if = "is_shown")]
+        visible: bool,
+    },
+    Rows {
+        count: u32,
+        gutter: f32,
+        offset: f32,
+        color: Color,
+        #[serde(default = "grid_shown", skip_serializing_if = "is_shown")]
+        visible: bool,
+    },
+}
+
+fn grid_shown() -> bool {
+    true
+}
+
+fn is_shown(v: &bool) -> bool {
+    *v
+}
+
+impl LayoutGrid {
+    /// Whether the guide shows on the canvas.
+    pub fn visible(&self) -> bool {
+        match self {
+            LayoutGrid::Grid { visible, .. } | LayoutGrid::Columns { visible, .. } | LayoutGrid::Rows { visible, .. } => *visible,
+        }
+    }
+    pub fn set_visible(&mut self, v: bool) {
+        match self {
+            LayoutGrid::Grid { visible, .. } | LayoutGrid::Columns { visible, .. } | LayoutGrid::Rows { visible, .. } => *visible = v,
+        }
+    }
 }
