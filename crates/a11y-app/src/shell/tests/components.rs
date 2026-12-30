@@ -569,14 +569,18 @@ fn clicks_select_layer_by_layer_like_figma() {
     let (inner, dot) = nested_card(&mut s);
     // Welcome is at (120, 120): Dot covers (154, 550) to (194, 590) on the page.
     let on_dot = s.screen(170.0, 570.0);
+    let welcome = s.by_name("Welcome");
     s.click(on_dot);
-    assert_eq!(s.app().selection, vec![inner], "a click inside a nested frame selects the frame");
+    assert_eq!(s.app().selection, vec![welcome], "a click picks the top-level frame first, never the frame inside it");
+    s.click(on_dot);
+    s.click(on_dot);
+    assert_eq!(s.app().selection, vec![inner], "a double-click goes one level in");
+    s.t += 1.0; // a pause, so the next two clicks are a fresh double-click
+    s.click(on_dot);
+    s.click(on_dot);
+    assert_eq!(s.app().selection, vec![dot], "and one more level");
+    // Once inside, a sibling of the selection is one click away.
     s.shell.app.selection = vec![inner];
-    s.click(on_dot);
-    s.click(on_dot);
-    assert_eq!(s.app().selection, vec![dot], "a double-click goes one level in");
-    // Direct children of a top-level frame stay one click away.
-    s.shell.app.selection.clear();
     let hero = s.by_name("Hero");
     let on_hero = s.screen(300.0, 180.0);
     s.click(on_hero);

@@ -146,8 +146,10 @@ fn generating_places_an_image_and_one_undo_removes_it() {
     s.type_text("a red banner");
     s.click(s.rect_of("ai-aspect-16:9").center());
     s.click(s.rect_of("ai-generate").center());
-    assert!(s.app().ai.prompt.as_ref().unwrap().running);
+    // the local test server can answer within the same frame, so the dialog may already be gone
+    assert!(s.app().ai.prompt.as_ref().is_none_or(|p| p.running));
     wait(&mut s, "the image", |s| s.app().ai.prompt.is_none());
+    wait(&mut s, "the request log", |_| !seen.lock().unwrap().is_empty());
 
     let (path, auth, body) = seen.lock().unwrap()[0].clone();
     assert_eq!((path.as_str(), auth.as_str()), ("/images", "bearer sk-test"));

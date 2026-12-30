@@ -165,7 +165,12 @@ fn rectangle_tool_draws_and_undoes() {
 fn click_selects_child_and_drag_moves_it() {
     let mut s = Sim::new();
     let hero = s.by_name("Hero");
+    let welcome = s.by_name("Welcome");
     let p = s.screen(300.0, 150.0);
+    // the first click picks the frame; a double-click goes in to the child
+    s.click(p);
+    assert_eq!(s.app().selection, vec![welcome]);
+    s.click(p);
     s.click(p);
     assert_eq!(s.app().selection, vec![hero]);
     let t0 = s.app().doc.get(hero).unwrap().transform.tx;
@@ -409,6 +414,8 @@ fn dropped_into_frame_on_move() {
     let mut s = Sim::new();
     let tile = s.by_name("Tile A");
     let welcome = s.by_name("Welcome");
+    // the tile is picked once its frame has been entered (it is selected)
+    s.shell.app.selection = vec![tile];
     // drag the tile (inside Dashboard) onto the Welcome frame
     let a = s.screen(560.0 + 24.0 + 90.0, 360.0 + 24.0 + 60.0);
     let b = s.screen(300.0, 400.0);
@@ -611,6 +618,7 @@ fn dragging_inside_an_auto_layout_frame_reorders_children() {
     let bar = s.by_name("Progress");
     let before = s.app().doc.get(card).unwrap().children.clone();
     assert_eq!(*before.last().unwrap(), bar);
+    s.shell.app.selection = vec![bar];
     let c = aabb_center(&s, bar);
     let a = s.screen(c.x, c.y);
     let top = s.app().doc.get(card).unwrap().children[0];
@@ -648,6 +656,7 @@ fn dragging_out_of_an_auto_layout_frame_leaves_the_flow() {
     let bar = s.by_name("Progress");
     let c = aabb_center(&s, bar);
     let w0 = crate::util::world_aabb(&s.app().doc, bar);
+    s.shell.app.selection = vec![bar];
     let a = s.screen(c.x, c.y);
     let b = s.screen(c.x + 400.0, c.y - 60.0);
     s.drag(a, b);

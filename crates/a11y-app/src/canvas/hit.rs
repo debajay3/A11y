@@ -47,6 +47,13 @@ fn selects_through(kind: &NodeKind, parent: &NodeKind) -> bool {
     }
 }
 
+/// Clicks and hover go through pages and sections only. Every frame, component and set (top
+/// level too) is picked as a whole first; a double-click goes in one level at a time, and
+/// once inside, siblings there are picked directly.
+fn clicks_through(kind: &NodeKind) -> bool {
+    matches!(kind, NodeKind::Page { .. } | NodeKind::Section | NodeKind::BoardSection(_))
+}
+
 /// Finds the node under `p` (page space).
 ///
 /// * `deep` selects the deepest node (ctrl/cmd-click).
@@ -102,7 +109,7 @@ fn hit_in(doc: &Document, parent: NodeId, parent_world: Affine, p: Vec2, tol: f3
             }
         }
         if is_container {
-            let descend = deep || selects_through(&n.kind, &pn.kind) || entered.contains(&cid);
+            let descend = deep || clicks_through(&n.kind) || entered.contains(&cid);
             let clips = n.kind.frame_props().map(|f| f.clips_content).unwrap_or(false);
             if descend && (!clips || inside) {
                 if let Some(h) = hit_in(doc, cid, world, p, tol, deep, entered, exclude) {
@@ -184,17 +191,18 @@ mod tests {
     }
 
     #[test]
-    fn click_selects_child_of_top_frame() {
-        let (d, page, _frame, _g, _rg, rect) = sample();
-        assert_eq!(hit_test(&d, page, v2(20.0, 20.0), 0.0, false, &[]), Some(rect));
+    fn click_selects_top_frame_then_its_child_once_entered() {
+        let (d, page, frame, _g, _rg, rect) = sample();
+        assert_eq!(hit_test(&d, page, v2(20.0, 20.0), 0.0, false, &[]), Some(frame));
+        assert_eq!(hit_test(&d, page, v2(20.0, 20.0), 0.0, false, &[frame]), Some(rect));
     }
 
     #[test]
     fn click_group_selects_group_not_child() {
-        let (d, page, _f, group, rg, _r) = sample();
-        assert_eq!(hit_test(&d, page, v2(120.0, 120.0), 0.0, false, &[]), Some(group));
+        let (d, page, f, group, rg, _r) = sample();
+        assert_eq!(hit_test(&d, page, v2(120.0, 120.0), 0.0, false, &[f]), Some(group));
         assert_eq!(hit_test(&d, page, v2(120.0, 120.0), 0.0, true, &[]), Some(rg));
-        assert_eq!(hit_test(&d, page, v2(120.0, 120.0), 0.0, false, &[group]), Some(rg));
+        assert_eq!(hit_test(&d, page, v2(120.0, 120.0), 0.0, false, &[f, group]), Some(rg));
     }
 
     #[test]
