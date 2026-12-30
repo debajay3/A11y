@@ -12,6 +12,12 @@ use egui::{Id, Pos2, Rect as ERect, Stroke, StrokeKind, Ui};
 /// Moves the nodes that lie entirely inside the new section `id` (siblings of it) into it, keeping
 /// their place on the board. Connectors stay where they are: they follow their ends.
 pub fn adopt_inside(app: &mut App, tx: &mut Tx, id: NodeId) {
+    adopt_covered(app, tx, id, |k| matches!(k, NodeKind::BoardSection(_)));
+}
+
+/// Moves the visible, unlocked siblings that lie fully inside `id` into it, keeping where they
+/// are on the canvas and their stacking order. `skip` names kinds that stay outside.
+pub fn adopt_covered(app: &mut App, tx: &mut Tx, id: NodeId, skip: impl Fn(&NodeKind) -> bool) {
     let Some(parent) = app.doc.get(id).and_then(|n| n.parent) else { return };
     let area = world_aabb(&app.doc, id);
     let Some(inv) = app.doc.world_transform(id).invert() else { return };
@@ -21,7 +27,7 @@ pub fn adopt_inside(app: &mut App, tx: &mut Tx, id: NodeId) {
             continue;
         }
         let Some(n) = app.doc.get(s) else { continue };
-        if !n.visible || n.locked || matches!(n.kind, NodeKind::Connector(_) | NodeKind::BoardSection(_) | NodeKind::Page { .. }) {
+        if !n.visible || n.locked || matches!(n.kind, NodeKind::Connector(_) | NodeKind::Page { .. }) || skip(&n.kind) {
             continue;
         }
         let bb = world_aabb(&app.doc, s);

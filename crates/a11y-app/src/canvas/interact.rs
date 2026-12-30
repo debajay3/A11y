@@ -857,6 +857,22 @@ fn on_release(app: &mut App, rect: ERect, inp: &Inp) {
             if matches!(app.doc.get(id).map(|n| &n.kind), Some(NodeKind::BoardSection(_))) {
                 crate::board::section::adopt_inside(app, &mut d.tx, id);
             }
+            // Figma: a frame or section drawn over other layers takes in the ones it fully
+            // covers and becomes their parent (frames never take in sections).
+            if d.dragged && matches!(app.doc.get(id).map(|n| &n.kind), Some(NodeKind::Frame(_) | NodeKind::Section)) {
+                hoist_past_smaller_parents(app, &mut d.tx, id);
+            }
+            let in_flow =
+                app.doc.get(id).and_then(|n| n.parent).and_then(|p| app.doc.get(p)).and_then(|p| p.kind.frame_props()).is_some_and(|f| f.auto_layout.is_some());
+            if d.dragged && !in_flow {
+                match app.doc.get(id).map(|n| &n.kind) {
+                    Some(NodeKind::Frame(_)) => {
+                        crate::board::section::adopt_covered(app, &mut d.tx, id, |k| matches!(k, NodeKind::Section | NodeKind::BoardSection(_)))
+                    }
+                    Some(NodeKind::Section) => crate::board::section::adopt_covered(app, &mut d.tx, id, |k| matches!(k, NodeKind::BoardSection(_))),
+                    _ => {}
+                }
+            }
             app.run_tx(d.tx);
             app.selection = vec![id];
             app.tool = if app.keep_tool { d.tool } else { Tool::Move };
@@ -898,6 +914,35 @@ fn on_release(app: &mut App, rect: ERect, inp: &Inp) {
         Interaction::PenDrag | Interaction::Pan | Interaction::Marquee { .. } | Interaction::None => {}
     }
     app.changed();
+}
+
+/// A frame drawn from inside another frame but reaching past it doesn't belong inside it:
+/// it moves up until its parent holds it entirely (or it reaches the page), keeping its place
+/// on the canvas, so it can take in the frames it covers.
+fn hoist_past_smaller_parents(app: &mut App, tx: &mut Tx, id: NodeId) {
+    let contains = |outer: Rect, inner: Rect| {
+        inner.x >= outer.x - 0.5 && inner.y >= outer.y - 0.5 && inner.x + inner.w <= outer.x + outer.w + 0.5 && inner.y + inner.h <= outer.y + outer.h + 0.5
+    };
+    for _ in 0..16 {
+        let Some(parent) = app.doc.get(id).and_then(|n| n.parent) else { return };
+        let Some(pn) = app.doc.get(parent) else { return };
+        if matches!(pn.kind, NodeKind::Page { .. }) {
+            return;
+        }
+        if contains(world_aabb(&app.doc, parent), world_aabb(&app.doc, id)) {
+            return;
+        }
+        let Some(grand) = pn.parent else { return };
+        let index = app.doc.get(grand).and_then(|g| g.children.iter().position(|c| *c == parent)).map(|i| i + 1).unwrap_or(0);
+        let world = app.doc.world_transform(id);
+        let Some(inv) = app.doc.world_transform(grand).invert() else { return };
+        if tx.cmd(&mut app.doc, Command::Reparent { id, parent: grand, index }).is_err() {
+            return;
+        }
+        if let Some(n) = tx.ed.node(&mut app.doc, id) {
+            n.transform = inv * world;
+        }
+    }
 }
 
 fn reparent_after_move(app: &mut App, m: &mut MoveState, cur: DV) {

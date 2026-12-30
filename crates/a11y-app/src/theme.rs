@@ -544,7 +544,8 @@ pub const DEFAULT_STROKE: u32 = 0x000000;
 pub const DEFAULT_FRAME_FILL: u32 = 0xFFFFFF;
 pub const DEFAULT_SHAPE_FILL: u32 = 0xD9D9D9;
 pub const AUTO_LAYOUT_SPACING: f32 = 10.0;
-pub const AUTO_LAYOUT_PADDING: f32 = 10.0;
+/// Figma-like: adding auto layout keeps the content flush (no padding).
+pub const AUTO_LAYOUT_PADDING: f32 = 0.0;
 pub const PASTE_OFFSET: f32 = 10.0;
 
 /// Applies the Figma-like dark visuals to egui so any stock widget we do use

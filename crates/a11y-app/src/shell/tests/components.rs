@@ -1654,3 +1654,37 @@ fn an_icon_used_inside_another_component_cannot_be_deleted() {
     assert_eq!(s.app().find.instances_of, Some(icon));
     assert!(!s.app().find.results.is_empty());
 }
+
+#[test]
+fn a_frame_drawn_over_frames_takes_them_in() {
+    let mut s = Sim::new();
+    let welcome = s.by_name("Welcome");
+    let bb = crate::util::world_aabb(&s.app().doc, welcome);
+    let world_before = s.app().doc.world_transform(welcome);
+    // draw a bigger frame, starting inside Welcome and reaching past it on every side
+    s.shell.app.tool = crate::canvas::tools::Tool::Frame;
+    let a = s.screen(bb.x + 2.0, bb.y + 2.0);
+    let a2 = s.screen(bb.x - 40.0, bb.y - 40.0);
+    let b = s.screen(bb.x + bb.w + 40.0, bb.y + bb.h + 40.0);
+    let _ = a;
+    s.drag(a2, b);
+    let f = s.app().selection[0];
+    assert!(matches!(s.app().doc.get(f).unwrap().kind, NodeKind::Frame(_)));
+    assert_eq!(s.app().doc.get(welcome).unwrap().parent, Some(f), "the covered frame moved inside the new one");
+    let after = s.app().doc.world_transform(welcome);
+    assert!((after.tx - world_before.tx).abs() < 0.01 && (after.ty - world_before.ty).abs() < 0.01, "and stayed where it was");
+    // one undo puts it back
+    s.cmd_key(Key::Z);
+    assert_ne!(s.app().doc.get(welcome).unwrap().parent, Some(f));
+}
+
+#[test]
+fn adding_auto_layout_keeps_no_padding() {
+    let mut s = Sim::new();
+    let welcome = s.by_name("Welcome");
+    let kids: Vec<_> = s.app().doc.get(welcome).unwrap().children.iter().take(2).copied().collect();
+    s.shell.app.selection = kids.clone();
+    s.shell.app.toggle_auto_layout();
+    let g = s.app().doc.get(kids[0]).unwrap().parent.unwrap();
+    assert_eq!(s.app().doc.get(g).unwrap().kind.frame_props().unwrap().auto_layout.unwrap().padding, [0.0; 4]);
+}
